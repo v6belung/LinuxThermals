@@ -24,7 +24,7 @@ bash build-deb.sh                    # .deb
 |---|---|
 | `__main__.py` | CLI, logging, single-instance handoff |
 | `instance.py` | flock'd PID file in `$XDG_RUNTIME_DIR`; SIGUSR1 → open window |
-| `sensors.py` | hwmon + NVML discovery/reading, stable keys, default labels |
+| `sensors.py` | hwmon + NVML + utilization discovery/reading, stable keys, labels |
 | `history.py` | raw (2 h) + minute (24 h, mean/min/max) ring tiers; persistence |
 | `chart.py` | pure cairo chart drawing (testable on an ImageSurface) |
 | `app.py` | GLib sampling timer, prefs, tray icon + tooltip |
@@ -50,8 +50,14 @@ sensors; it is retried at each rediscovery while none are found.
 **Stable keys: `chip@device/attr`.** `device` is the PCI BDF or I2C address
 found walking up the hwmon device's real path (nvme0/1 swap between boots;
 the slot doesn't), else the device name (`nct6683.2592`), else none. Config
-labels/visibility are keyed by this; changing the scheme orphans users'
-labels.
+visibility is keyed by this; changing the scheme resets users' choices.
+
+**Utilization (`UTIL`) is a sensor unit like the others** (own table
+section, history, tooltip, chart). Temperature, utilization and fan-duty
+charts are fixed 0–100 (ticks every 20, `chart.FIXED_RANGE`) so they never
+rescale; only the RPM chart scales to the data. It is a separate unit from `PCT` (fan duty). CPU load = busy share of `/proc/stat` jiffies since
+the previous read (first read → None); NVIDIA via NVML utilization rates,
+AMD via DRM `gpu_busy_percent`.
 
 **Rediscovery every 60 s** picks up drivers loaded after start. The window
 rebuilds its table when the key list changes.
@@ -78,11 +84,9 @@ than 24 h are dropped on load.
 don't render as dots; gaps of ≤ `MAX_GAP` empty columns are bridged (timer
 jitter), longer gaps (app not running) break the line.
 
-**Renaming pauses table updates.** Any `store.set` on the row being edited
-cancels the rename, so while the name cell is editing `refresh()` only
-redraws charts and `rebuild()` is deferred until the edit ends. The name
-cell is not `editable` (GTK would rename on a click of a selected row);
-`row-activated` (double-click/Enter) makes it editable just to start the edit.
+**No renaming, no help text.** Labels come only from `sensors.py`
+(driver labels, `BUILTIN_LABELS`, `_display_label`); the config stores just
+visibility. Old configs' `label` fields are ignored and dropped on next save.
 
 **Window close hides.** `toggle()` treats "lost focus < 0.4 s ago" as
 focused, so a tray click hides an active window instead of re-raising it.
@@ -114,4 +118,5 @@ tests draw on a cairo `ImageSurface`. Sensor tests build a fake hwmon tree
 ## Config
 `~/.config/linuxthermals/config.json`, atomic writes, parsed per field so a
 bad entry drops only itself (a full fallback to defaults would be saved over
-the user's labels by the next change).
+the user's sensor choices by the next change). On disk:
+`"sensors": {key: {"visible": bool}}`; in memory `Config.visible`.

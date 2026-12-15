@@ -1,4 +1,4 @@
-"""App core: sampling loop, visibility/label prefs, tray icon.
+"""App core: sampling loop, visibility prefs, tray icon.
 
 One GLib timer fires every ``interval_s`` (default 2 s) and hands the reads
 to a single worker thread: sysfs reads are usually microseconds, but NVMe
@@ -43,7 +43,7 @@ def tooltip_text(app: "App") -> str:
     lines = []
     for unit in UNIT_ORDER:
         for s in app.visible_sensors(unit):
-            lines.append(f"{app.label(s)}: {fmt(app.history.latest.get(s.key), s.unit)}")
+            lines.append(f"{s.label}: {fmt(app.history.latest.get(s.key), s.unit)}")
     return "\n".join(lines) or "LinuxThermals: no sensors shown"
 
 
@@ -69,21 +69,17 @@ class App:
     def _discover(self) -> None:
         if not self._nvidia and self.sensors:      # retry NVML only if it failed
             self._nvidia = sens.discover_nvidia()
-        found = sens.order(sens.discover_hwmon() + self._nvidia)
+        found = sens.order(sens.discover_local() + self._nvidia)
         if [s.key for s in found] != [s.key for s in self.sensors]:
             if self.sensors:
                 log.info("sensor set changed: %d → %d sensors", len(self.sensors), len(found))
             self.sensors = found
         self._last_discovery = time.monotonic()
 
-    def label(self, s: Sensor) -> str:
-        p = self.cfg.sensors.get(s.key)
-        return p.label if p and p.label else s.label
-
     def is_visible(self, s: Sensor) -> bool:
-        p = self.cfg.sensors.get(s.key)
-        if p and p.visible is not None:
-            return p.visible
+        v = self.cfg.visible.get(s.key)
+        if v is not None:
+            return v
         if s.default_visible is not None:
             return s.default_visible
         return self._auto_visible.get(s.key, False)
@@ -111,12 +107,11 @@ class App:
         return out
 
     def set_visible(self, key: str, visible: bool) -> None:
-        self.cfg.prefs(key).visible = visible
-        self._prefs_changed()
-
-    def set_label(self, key: str, text: str) -> None:
-        self.cfg.prefs(key).label = text.strip() or None
-        self._prefs_changed()
+        self.cfg.visible[key] = visible
+        self._save_config()
+        if self.window:
+            self.window.rebuild()
+        self._update_tray()
 
     def set_range(self, range_s: int) -> None:
         self.cfg.range_s = range_s
@@ -127,12 +122,6 @@ class App:
             self.cfg.window_size = (w, h)
             self._save_config()
 
-    def _prefs_changed(self) -> None:
-        self._save_config()
-        if self.window:
-            self.window.rebuild()
-        self._update_tray()
-
     def _save_config(self) -> None:
         try:
             cfgmod.save(self.cfg)
@@ -141,10 +130,13 @@ class App:
 
     # ------------------------------------------------------------ sampling
 
-    def sample(self) -> None:
-        """Synchronous read + record (startup and tests)."""
+    def _maybe_rediscover(self) -> None:
         if time.monotonic() - self._last_discovery > REDISCOVER_S:
             self._discover()
+
+    def sample(self) -> None:
+        """Synchronous read + record (startup and tests)."""
+        self._maybe_rediscover()
         self._record(sens.read_all(self._to_read()))
 
     def _record(self, readings: dict) -> None:
@@ -159,8 +151,7 @@ class App:
     def _tick(self) -> bool:
         if self._busy:
             return True
-        if time.monotonic() - self._last_discovery > REDISCOVER_S:
-            self._discover()
+        self._maybe_rediscover()
         self._busy = True
         fut = self._executor.submit(sens.read_all, self._to_read())
         fut.add_done_callback(lambda f: GLib.idle_add(self._on_read_done, f))

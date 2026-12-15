@@ -1,13 +1,13 @@
 # LinuxThermals
 
-A lightweight tray monitor for fan speeds and temperatures on Linux.
+A lightweight tray monitor for temperatures, fan speeds and CPU/GPU load on Linux.
 
 - **Hover** the tray icon: current readings of the sensors you've picked
   (CPU, GPU, fans by default).
 - **Click** it: a window with trend graphs (5 min / 15 min / 1 h / 6 h / 24 h),
-  one chart per unit (°C, RPM, %), synced hover crosshair, and a table of every
-  sensor with now/min/max. Tick sensors to chart them, double-click a name to
-  rename it ("Radiator", "Front intake"...).
+  temperature, utilization and fan charts (temperature and utilization on a
+  fixed 0–100 scale), synced hover crosshair, and a table of every sensor with
+  now/min/max. Tick sensors to chart them and show them in the tooltip.
 - **Right-click**: Open / Quit.
 
 It reads `/sys/class/hwmon` and NVIDIA's NVML directly: no root, no daemon, no
@@ -50,14 +50,15 @@ pkill -x linuxthermals       stop
 
 ## Config
 
-`~/.config/linuxthermals/config.json`, written by the window; editable by hand:
+`~/.config/linuxthermals/config.json`, written by the window (ticked sensors,
+range, window size); editable by hand:
 
 ```json
 {
   "interval_s": 2,
   "range_s": 900,
   "sensors": {
-    "nct6687@nct6683.2592/fan1": { "label": "Radiator", "visible": true },
+    "nct6687@nct6683.2592/fan1": { "visible": true },
     "nvme@0000:61:00.0/temp1":   { "visible": true }
   }
 }

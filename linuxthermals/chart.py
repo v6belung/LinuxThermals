@@ -10,7 +10,7 @@ import time
 from dataclasses import dataclass
 from typing import Optional, Sequence
 
-from .sensors import FAN, PCT, TEMP
+from .sensors import PCT, TEMP, UNIT_SYMBOL, UTIL, fmt
 
 PALETTE = [
     "#e8590c", "#1c7ed6", "#2f9e44", "#ae3ec9", "#f59f00",
@@ -19,11 +19,18 @@ PALETTE = [
 
 MARGIN_R = 14
 DEFAULT_FONT = ("Sans", 11.0)   # (family, pixel size); the window passes the GTK font
+# Fixed 0–100 scales (°C and %), so these charts don't rescale as values
+# move; only fan RPM scales to the data.
+FIXED_RANGE = {u: (0.0, 100.0, 20.0) for u in (TEMP, UTIL, PCT)}
 
 
-def margin_l(font_px: float) -> float:
-    """Room left of the plot for y-axis labels."""
-    return round(font_px * 5)
+def h_layout(width: float, font_px: float) -> tuple[float, float]:
+    """(x, width) of the plot area, leaving room for the y labels. The
+    window uses this to map the pointer."""
+    px = round(font_px * 5)
+    return px, width - px - MARGIN_R
+
+
 MAX_GAP = 2          # bridge up to this many empty columns (timer jitter)
 
 
@@ -49,22 +56,13 @@ def nice_ticks(lo: float, hi: float, target: int = 5) -> tuple[float, float, flo
 
 
 def y_range(series: Sequence[Series], unit: str, banded: bool) -> Optional[tuple[float, float, float]]:
-    vals = []
-    for s in series:
-        for b in s.buckets:
-            if b is not None:
-                vals.extend((b[1], b[2]) if banded else (b[0],))
+    """(lo, hi, step), or None when there is nothing to draw. Fan RPM: from 0
+    to a little above the highest value (at least 500)."""
+    vals = [v for s in series for b in s.buckets if b is not None
+            for v in ((b[2],) if banded else (b[0],))]
     if not vals:
         return None
-    lo, hi = min(vals), max(vals)
-    if unit in (FAN, PCT):
-        lo = 0.0
-        hi = max(hi * 1.08, 100.0 if unit == PCT else 500.0)
-        if unit == PCT:
-            hi = min(hi, 100.0)
-    else:
-        lo, hi = lo - 2, hi + 2
-    return nice_ticks(lo, hi)
+    return FIXED_RANGE.get(unit) or nice_ticks(0.0, max(max(vals) * 1.08, 500.0))
 
 
 TIME_STEPS = (60, 120, 300, 600, 900, 1800, 3600, 2 * 3600, 3 * 3600, 6 * 3600)
@@ -90,10 +88,6 @@ def value_at(buckets: Sequence[Optional[tuple]], col: int) -> Optional[float]:
     return None
 
 
-def fmt_value(v: float, unit: str) -> str:
-    return f"{v:.1f} {unit}" if unit == TEMP else f"{v:.0f} {unit}"
-
-
 def draw(cr, width: int, height: int, *, title: str, unit: str,
          series: Sequence[Series], t0: float, t1: float,
          fg: tuple[float, float, float], banded: bool = False,
@@ -102,15 +96,15 @@ def draw(cr, width: int, height: int, *, title: str, unit: str,
     family, fs = font
     cr.select_font_face(family)
     cr.set_font_size(fs)
-    px = margin_l(fs)
+    px, pw = h_layout(width, fs)
     cr.set_source_rgb(*fg)
     base = round(fs * 1.3)
     cr.move_to(px, base)
-    cr.show_text(f"{title} ({unit})")
+    cr.show_text(f"{title} ({UNIT_SYMBOL[unit]})")
     bottom = _draw_legend(cr, series, cr.get_current_point()[0] + fs * 1.5,
-                          base, px, width - MARGIN_R, fs * 1.4, fg)
+                          base, px, px + pw, fs * 1.4, fg)
     py = bottom + fs * 0.9
-    pw, ph = width - px - MARGIN_R, height - py - round(fs * 2)
+    ph = height - py - round(fs * 2)
     if pw < 40 or ph < 30:
         return
 
@@ -125,7 +119,6 @@ def draw(cr, width: int, height: int, *, title: str, unit: str,
     def ty(v: float) -> float:
         return py + ph - (v - lo) / (hi - lo) * ph
 
-    # grid + y labels
     cr.set_line_width(1)
     v = lo
     while v <= hi + step / 2:
@@ -158,49 +151,53 @@ def draw(cr, width: int, height: int, *, title: str, unit: str,
     cr.rectangle(px, py, pw, ph)
     cr.clip()
     for s in series:
-        n = len(s.buckets)
-        if not n:
-            continue
-        rgb = hex_rgb(s.color)
-
-        def tx(c: int) -> float:
-            return px + (c + 0.5) / n * pw
-
-        segments: list[list[int]] = []
-        last = None
-        for c, b in enumerate(s.buckets):
-            if b is None:
-                continue
-            if last is None or c - last > MAX_GAP + 1:
-                segments.append([])
-            segments[-1].append(c)
-            last = c
-        if banded:
-            cr.set_source_rgba(*rgb, 0.16)
-            for seg in segments:
-                if len(seg) < 2:
-                    continue
-                cr.move_to(tx(seg[0]), ty(s.buckets[seg[0]][2]))
-                for c in seg[1:]:
-                    cr.line_to(tx(c), ty(s.buckets[c][2]))
-                for c in reversed(seg):
-                    cr.line_to(tx(c), ty(s.buckets[c][1]))
-                cr.close_path()
-                cr.fill()
-        cr.set_source_rgb(*rgb)
-        cr.set_line_width(1.8)
-        cr.set_line_join(1)   # ROUND
-        for seg in segments:
-            cr.move_to(tx(seg[0]), ty(s.buckets[seg[0]][0]))
-            if len(seg) == 1:
-                cr.rel_line_to(0.1, 0)
-            for c in seg[1:]:
-                cr.line_to(tx(c), ty(s.buckets[c][0]))
-            cr.stroke()
+        _draw_series(cr, s, px, pw, ty, banded)
     cr.restore()
 
     if hover_col is not None and series:
         _draw_hover(cr, series, unit, hover_col, t0, t1, px, py, pw, ph, fg)
+
+
+def _draw_series(cr, s: Series, px, pw, ty, banded: bool) -> None:
+    n = len(s.buckets)
+    if not n:
+        return
+    rgb = hex_rgb(s.color)
+
+    def tx(c: int) -> float:
+        return px + (c + 0.5) / n * pw
+
+    segments: list[list[int]] = []
+    last = None
+    for c, b in enumerate(s.buckets):
+        if b is None:
+            continue
+        if last is None or c - last > MAX_GAP + 1:
+            segments.append([])
+        segments[-1].append(c)
+        last = c
+    if banded:
+        cr.set_source_rgba(*rgb, 0.16)
+        for seg in segments:
+            if len(seg) < 2:
+                continue
+            cr.move_to(tx(seg[0]), ty(s.buckets[seg[0]][2]))
+            for c in seg[1:]:
+                cr.line_to(tx(c), ty(s.buckets[c][2]))
+            for c in reversed(seg):
+                cr.line_to(tx(c), ty(s.buckets[c][1]))
+            cr.close_path()
+            cr.fill()
+    cr.set_source_rgb(*rgb)
+    cr.set_line_width(1.8)
+    cr.set_line_join(1)   # ROUND
+    for seg in segments:
+        cr.move_to(tx(seg[0]), ty(s.buckets[seg[0]][0]))
+        if len(seg) == 1:
+            cr.rel_line_to(0.1, 0)
+        for c in seg[1:]:
+            cr.line_to(tx(c), ty(s.buckets[c][0]))
+        cr.stroke()
 
 
 def _draw_legend(cr, series, x, y, x_min, x_max, line_h, fg) -> float:
@@ -239,7 +236,7 @@ def _draw_hover(cr, series, unit, col, t0, t1, px, py, pw, ph, fg) -> None:
     for s in series:
         v = value_at(s.buckets, col)
         if v is not None:
-            rows.append((s.color, f"{s.label}: {fmt_value(v, unit)}"))
+            rows.append((s.color, f"{s.label}: {fmt(v, unit, temp_decimals=1)}"))
     fs = cr.get_font_matrix().xx
     row_h = fs * 1.45
     box = fs * 0.9

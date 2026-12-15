@@ -2,7 +2,7 @@
 
 Written atomically (temp file + fsync + os.replace). Parsed field by field:
 a malformed entry drops only itself, never the whole file, because the next
-save would otherwise persist the defaults over the user's labels.
+save would otherwise persist the defaults over the user's choices.
 """
 from __future__ import annotations
 
@@ -28,20 +28,11 @@ def data_dir() -> str:
 
 
 @dataclass
-class SensorPrefs:
-    label: Optional[str] = None
-    visible: Optional[bool] = None
-
-
-@dataclass
 class Config:
     interval_s: int = 2
     range_s: int = 900
     window_size: tuple[int, int] = (1100, 680)
-    sensors: dict[str, SensorPrefs] = field(default_factory=dict)
-
-    def prefs(self, key: str) -> SensorPrefs:
-        return self.sensors.setdefault(key, SensorPrefs())
+    visible: dict[str, bool] = field(default_factory=dict)   # sensor key -> ticked
 
 
 def _path() -> str:
@@ -75,33 +66,18 @@ def load(path: Optional[str] = None) -> Config:
     sensors = raw.get("sensors")
     if isinstance(sensors, dict):
         for key, p in sensors.items():
-            if not isinstance(key, str) or not isinstance(p, dict):
-                continue
-            prefs = SensorPrefs()
-            if isinstance(p.get("label"), str) and p["label"].strip():
-                prefs.label = p["label"].strip()
-            if isinstance(p.get("visible"), bool):
-                prefs.visible = p["visible"]
-            cfg.sensors[key] = prefs
+            if isinstance(p, dict) and isinstance(p.get("visible"), bool):
+                cfg.visible[key] = p["visible"]
     return cfg
 
 
 def save(cfg: Config, path: Optional[str] = None) -> None:
     path = path or _path()
-    sensors = {}
-    for key, p in sorted(cfg.sensors.items()):
-        entry = {}
-        if p.label is not None:
-            entry["label"] = p.label
-        if p.visible is not None:
-            entry["visible"] = p.visible
-        if entry:
-            sensors[key] = entry
     data = {
         "interval_s": cfg.interval_s,
         "range_s": cfg.range_s,
         "window_size": list(cfg.window_size),
-        "sensors": sensors,
+        "sensors": {k: {"visible": v} for k, v in sorted(cfg.visible.items())},
     }
     atomic_write(path, json.dumps(data, indent=2, ensure_ascii=False) + "\n")
 

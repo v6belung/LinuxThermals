@@ -1,3 +1,4 @@
+import pytest
 import os
 
 from linuxthermals import sensors as S
@@ -66,14 +67,20 @@ def test_reading_scales_and_handles_errors(tmp_path):
     assert by["k10temp@0000:00:18.3/temp3"].read() is None
 
 
-def test_read_all_skip_and_exceptions():
+def test_read_all_survives_exceptions():
     def boom():
         raise RuntimeError("driver")
     a = S.Sensor("a", "x", "A", S.TEMP, lambda: 1.0)
     b = S.Sensor("b", "x", "B", S.TEMP, boom)
-    c = S.Sensor("c", "drivetemp", "C", S.TEMP, lambda: 2.0)
-    out = S.read_all([a, b, c], skip=lambda s: s.chip == "drivetemp")
-    assert out == {"a": 1.0, "b": None}
+    assert S.read_all([a, b]) == {"a": 1.0, "b": None}
+
+
+def test_fmt():
+    assert S.fmt(None, S.TEMP) == "—"
+    assert S.fmt(41.25, S.TEMP) == "41 °C"
+    assert S.fmt(41.25, S.TEMP, temp_decimals=1) == "41.2 °C"
+    assert S.fmt(803.4, S.FAN) == "803 RPM"
+    assert S.fmt(37.0, S.UTIL, temp_decimals=1) == "37 %"
 
 
 def test_order_puts_cpu_gpu_board_first(tmp_path):
@@ -93,3 +100,38 @@ def test_fmt():
     assert S.fmt(44.6, S.TEMP) == "45 °C"
     assert S.fmt(803.0, S.FAN) == "803 RPM"
     assert S.fmt(None, S.FAN) == "—"
+
+
+def test_cpu_util_from_proc_stat(tmp_path):
+    stat = tmp_path / "stat"
+    #                user nice system idle iowait irq softirq steal guest guest_nice
+    stat.write_text("cpu  100 0 50 800 50 0 0 0 30 0\ncpu0 1 2 3 4\n")
+    [s] = S.discover_cpu_util(str(stat))
+    assert (s.key, s.unit, s.default_visible) == ("cpu/util", S.UTIL, True)
+    assert s.read() is None                       # first read: no interval yet
+    # +60 busy (user 40, system 20), +140 idle/iowait → 30 %
+    stat.write_text("cpu  140 0 70 920 70 0 0 0 30 0\n")
+    assert s.read() == pytest.approx(30.0)
+    assert s.read() is None                       # no time passed
+    assert S.discover_cpu_util(str(tmp_path / "missing")) == []
+
+
+def test_drm_gpu_util(tmp_path):
+    pci = tmp_path / "devices" / "0000:0e:00.0"
+    pci.mkdir(parents=True)
+    (pci / "gpu_busy_percent").write_text("42\n")
+    drm = tmp_path / "drm"
+    drm.mkdir()
+    (drm / "card1").mkdir()
+    (drm / "card1" / "device").symlink_to(pci)
+    (drm / "card1-DP-1").mkdir()                  # connector, not a card
+    (drm / "card0").mkdir()                       # card without busy %
+    [s] = S.discover_drm_util(str(drm))
+    assert (s.key, s.label, s.read()) == ("amdgpu@0000:0e:00.0/util", "GPU load", 42.0)
+
+
+def test_util_sorts_with_cpu_and_gpu():
+    mk = lambda key, chip, unit: S.Sensor(key, chip, key, unit, lambda: 1.0)  # noqa: E731
+    found = S.order([mk("n", "nvme", S.TEMP), mk("g", "nvidia", S.UTIL), mk("c", "cpu", S.UTIL)])
+    assert [s.key for s in found] == ["c", "g", "n"]
+    assert S.fmt(12.4, S.UTIL) == "12 %"

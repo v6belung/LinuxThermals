@@ -16,7 +16,6 @@ from __future__ import annotations
 import json
 import math
 import os
-import re
 from array import array
 from typing import Iterable, Optional
 
@@ -185,16 +184,11 @@ class History:
                 data = json.load(f)
         except (OSError, ValueError):
             return
-        if not isinstance(data, dict) or data.get("version") not in (1, 2) \
-                or data.get("res") != 60.0:
+        if not isinstance(data, dict) or data.get("version") != 2 or data.get("res") != 60.0:
             return
         ts, series = data.get("ts"), data.get("series")
         if not isinstance(ts, list) or not isinstance(series, dict):
             return
-        if data["version"] == 1:
-            # v1 stored NVIDIA fans in %; they are RPM now under the same keys.
-            series = {k: v for k, v in series.items()
-                      if not re.match(r"nvidia@[^/]*/fan\d+$", k)}
         cutoff = now - self.MINUTE_SECONDS
         for j, t in enumerate(ts):
             if not isinstance(t, (int, float)) or t < cutoff or t > now:

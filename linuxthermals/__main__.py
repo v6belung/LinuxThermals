@@ -11,6 +11,7 @@ import logging
 import logging.handlers
 import os
 import sys
+import time
 
 from . import __version__
 
@@ -25,18 +26,19 @@ def _setup_logging() -> None:
 
 
 def cmd_list() -> int:
-    from . import config, sensors
-    cfg = config.load()
+    from . import sensors
     found = sensors.discover()
     if not found:
         print("No sensors found.")
         return 1
+    util = [s for s in found if s.unit == sensors.UTIL]
+    if util:                      # CPU load is a delta between two reads
+        sensors.read_all(util)
+        time.sleep(0.5)
     readings = sensors.read_all(found)
     w = max(len(s.key) for s in found)
     for s in found:
-        p = cfg.sensors.get(s.key)
-        label = p.label if p and p.label else s.label
-        print(f"{s.key:<{w}}  {sensors.fmt(readings.get(s.key), s.unit):>10}  {label}")
+        print(f"{s.key:<{w}}  {sensors.fmt(readings.get(s.key), s.unit):>10}  {s.label}")
     return 0
 
 

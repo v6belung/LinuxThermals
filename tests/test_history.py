@@ -77,20 +77,10 @@ def test_save_load_roundtrip_and_cutoff(tmp_path):
 
 def test_load_ignores_garbage(tmp_path):
     p = tmp_path / "h.json"
-    for text in ("not json", "[]", '{"version": 3}', '{"version":1,"res":60.0,"ts":5}'):
+    for text in ("not json", "[]", '{"version": 3}', '{"version":2,"res":60.0,"ts":5}',
+                 '{"version":1,"res":60.0,"ts":[940.0],"series":{"a":[[1],[1],[1]]}}'):
         p.write_text(text)
         h = History(2.0)
         h.load(str(p), 1000.0)
         assert h.minute.n == 0
 
-
-def test_load_v1_drops_nvidia_fan_percent(tmp_path):
-    # v1 stored NVIDIA fans as %; the same keys hold RPM now.
-    p = tmp_path / "h.json"
-    p.write_text('{"version":1,"res":60.0,"ts":[940.0],"series":{'
-                 '"nvidia@GPU-abc/fan1":[[40],[40],[40]],'
-                 '"nvidia@GPU-abc/temp":[[50],[50],[50]]}}')
-    h = History(2.0)
-    h.load(str(p), 1000.0)
-    assert "nvidia@GPU-abc/fan1" not in h.minute.series
-    assert "nvidia@GPU-abc/temp" in h.minute.series

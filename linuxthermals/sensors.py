@@ -5,11 +5,14 @@ Two sources, both read in-process (no subprocesses, no libsensors):
 * hwmon (``/sys/class/hwmon``): CPU, board Super I/O chip (fans), NVMe, RAM,
   AMD GPUs... Every ``tempN_input`` / ``fanN_input`` becomes a ``Sensor``.
 * NVML (``libnvidia-ml.so.1`` via ctypes): the proprietary NVIDIA driver
-  does not register an hwmon device, so GPU temperature and fan speed (RPM,
-  or % of max on drivers older than 535) come from NVML. Missing library / driver mismatch → no NVIDIA sensors, no error.
+  does not register an hwmon device, so GPU temperature, fan speed (RPM,
+  or % of max on drivers older than 535) and utilization come from NVML.
+  Missing library / driver mismatch → no NVIDIA sensors, no error.
+* Utilization: CPU from ``/proc/stat`` (busy share between two reads), AMD
+  GPUs from DRM ``gpu_busy_percent``.
 
 Each sensor has a stable ``key`` (``chip@device/attr``) that survives reboots
-and hwmon renumbering; the config stores labels/visibility by that key.
+and hwmon renumbering; the config stores visibility by that key.
 """
 from __future__ import annotations
 
@@ -24,9 +27,15 @@ log = logging.getLogger(__name__)
 
 HWMON_ROOT = "/sys/class/hwmon"
 
-TEMP, FAN, PCT = "°C", "RPM", "%"
-UNIT_ORDER = (TEMP, FAN, PCT)
-UNIT_TITLES = {TEMP: "Temperatures", FAN: "Fans", PCT: "Fan duty"}
+# Unit ids, in table/chart order. PCT is fan duty; UTIL (CPU/GPU load) is
+# also shown in %, but is its own table section and chart.
+TEMP, FAN, PCT, UTIL = "°C", "RPM", "%", "util"
+UNIT_ORDER = (TEMP, UTIL, FAN, PCT)
+UNIT_TITLES = {TEMP: "Temperatures", UTIL: "Utilization", FAN: "Fans", PCT: "Fan duty"}
+UNIT_SYMBOL = {TEMP: "°C", FAN: "RPM", PCT: "%", UTIL: "%"}
+
+PROC_STAT = "/proc/stat"
+DRM_ROOT = "/sys/class/drm"
 
 # Chips whose reads talk to the device itself rather than a register:
 # every NVMe temperature read is an admin command (~10-20 ms, and it pulls
@@ -64,8 +73,8 @@ _INPUT = re.compile(r"^(temp|fan)(\d+)_input$")
 class Sensor:
     key: str                     # stable id, e.g. "k10temp@0000:00:18.3/temp1"
     chip: str                    # hwmon name / "nvidia"
-    label: str                   # default display label
-    unit: str                    # TEMP / FAN / PCT
+    label: str                   # display label
+    unit: str                    # TEMP / UTIL / FAN / PCT
     read: Callable[[], Optional[float]] = field(repr=False)
     # None = visible by default iff the first reading is non-zero (fans).
     default_visible: Optional[bool] = False
@@ -182,10 +191,71 @@ def _dedupe_labels(sensors: list[Sensor]) -> None:
             s.label = f"{s.label} ({n})"
 
 
+# ---------------------------------------------------------------- utilization
+
+def _cpu_times(path: str) -> Optional[tuple[int, int]]:
+    """(busy, total) jiffies since boot from the aggregate ``cpu`` line."""
+    text = _read_text(path)
+    line = text.partition("\n")[0] if text else ""
+    if not line.startswith("cpu "):
+        return None
+    try:
+        # user nice system idle iowait irq softirq steal (guest* are already
+        # counted in user/nice)
+        v = [int(x) for x in line.split()[1:9]]
+    except ValueError:
+        return None
+    total = sum(v)
+    return total - v[3] - (v[4] if len(v) > 4 else 0), total
+
+
+def discover_cpu_util(path: str = PROC_STAT) -> list[Sensor]:
+    """Overall CPU busy %, averaged since the previous read (so the first
+    read gives None). /proc/stat's first line is read only."""
+    if _cpu_times(path) is None:
+        return []
+    prev: list = [None]
+
+    def read() -> Optional[float]:
+        now = _cpu_times(path)
+        last, prev[0] = prev[0], now
+        if now is None or last is None or now[1] <= last[1]:
+            return None
+        return max(0.0, min(100.0, 100.0 * (now[0] - last[0]) / (now[1] - last[1])))
+
+    return [Sensor("cpu/util", "cpu", "CPU load", UTIL, read, True)]
+
+
+def discover_drm_util(root: str = DRM_ROOT) -> list[Sensor]:
+    """AMD (amdgpu) GPU busy % from ``cardN/device/gpu_busy_percent``."""
+    out: list[Sensor] = []
+    try:
+        cards = sorted((e for e in os.listdir(root) if re.match(r"^card\d+$", e)),
+                       key=natural_key)
+    except OSError:
+        return out
+    for card in cards:
+        path = os.path.join(root, card, "device", "gpu_busy_percent")
+        if not os.path.exists(path):
+            continue
+        dev = os.path.realpath(os.path.join(root, card, "device")).split("/")[-1]
+        devid = dev if _BDF.match(dev) else card
+        out.append(Sensor(f"amdgpu@{devid}/util", "amdgpu", "GPU load", UTIL,
+                          _make_reader(path, 1.0), True))
+    if len(out) > 1:
+        for i, s in enumerate(out):
+            s.label = f"GPU{i} load"
+    return out
+
+
 # ---------------------------------------------------------------- NVIDIA / NVML
 
 _NVML_SUCCESS = 0
 _NVML_TEMPERATURE_GPU = 0
+
+
+class _Utilization(ctypes.Structure):       # nvmlUtilization_t
+    _fields_ = [("gpu", ctypes.c_uint), ("memory", ctypes.c_uint)]
 
 
 class _FanSpeedInfo(ctypes.Structure):      # nvmlFanSpeedInfo_v1_t
@@ -210,6 +280,8 @@ def discover_nvidia(libname: str = "libnvidia-ml.so.1") -> list[Sensor]:
         lib.nvmlDeviceGetUUID.argtypes = [ctypes.c_void_p, ctypes.c_char_p, u]
         lib.nvmlDeviceGetNumFans.argtypes = [ctypes.c_void_p, ctypes.POINTER(u)]
         lib.nvmlDeviceGetFanSpeed_v2.argtypes = [ctypes.c_void_p, u, ctypes.POINTER(u)]
+        lib.nvmlDeviceGetUtilizationRates.argtypes = [ctypes.c_void_p,
+                                                      ctypes.POINTER(_Utilization)]
         rpm_fn = getattr(lib, "nvmlDeviceGetFanSpeedRPM", None)    # driver >= 535
         if rpm_fn is not None:
             rpm_fn.argtypes = [ctypes.c_void_p, ctypes.POINTER(_FanSpeedInfo)]
@@ -236,6 +308,14 @@ def discover_nvidia(libname: str = "libnvidia-ml.so.1") -> list[Sensor]:
             return float(v.value) if ok == _NVML_SUCCESS else None
 
         out.append(Sensor(f"{prefix}/temp", "nvidia", gpu, TEMP, temp, True))
+
+        def util(h=h) -> Optional[float]:
+            v = _Utilization()
+            ok = lib.nvmlDeviceGetUtilizationRates(h, ctypes.byref(v))
+            return float(v.gpu) if ok == _NVML_SUCCESS else None
+
+        if util() is not None:
+            out.append(Sensor(f"{prefix}/util", "nvidia", f"{gpu} load", UTIL, util, True))
 
         nfans = u()
         if lib.nvmlDeviceGetNumFans(h, ctypes.byref(nfans)) != _NVML_SUCCESS:
@@ -264,7 +344,7 @@ def discover_nvidia(libname: str = "libnvidia-ml.so.1") -> list[Sensor]:
 
 def _priority(s: Sensor) -> int:
     c = s.chip
-    if c in ("k10temp", "coretemp"):
+    if c in ("cpu", "k10temp", "coretemp"):
         return 0
     if c in ("nvidia", "amdgpu"):
         return 1
@@ -282,16 +362,18 @@ def order(sensors: list[Sensor]) -> list[Sensor]:
     return sorted(sensors, key=_priority)
 
 
+def discover_local() -> list[Sensor]:
+    """Everything but NVML (which the app discovers separately)."""
+    return discover_hwmon() + discover_cpu_util() + discover_drm_util()
+
+
 def discover() -> list[Sensor]:
-    return order(discover_hwmon() + discover_nvidia())
+    return order(discover_local() + discover_nvidia())
 
 
-def read_all(sensors: list[Sensor], skip: Callable[[Sensor], bool] = lambda s: False
-             ) -> dict[str, Optional[float]]:
+def read_all(sensors: list[Sensor]) -> dict[str, Optional[float]]:
     out: dict[str, Optional[float]] = {}
     for s in sensors:
-        if skip(s):
-            continue
         try:
             out[s.key] = s.read()
         except Exception:           # a misbehaving driver must not kill the sampler
@@ -300,11 +382,8 @@ def read_all(sensors: list[Sensor], skip: Callable[[Sensor], bool] = lambda s: F
     return out
 
 
-def fmt(value: Optional[float], unit: str) -> str:
+def fmt(value: Optional[float], unit: str, temp_decimals: int = 0) -> str:
     if value is None:
         return "—"
-    if unit == TEMP:
-        return f"{value:.0f} °C"
-    if unit == FAN:
-        return f"{value:.0f} RPM"
-    return f"{value:.0f} %"
+    d = temp_decimals if unit == TEMP else 0
+    return f"{value:.{d}f} {UNIT_SYMBOL[unit]}"

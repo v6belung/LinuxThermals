@@ -48,17 +48,15 @@ def test_spinning_fans_visible_by_default_and_hdd_not_polled(app):
 
 def test_prefs_override_and_tooltip(app):
     app.sample()
-    app.set_label("f1", "Radiator")
     app.set_visible("f4", True)
     app.set_visible("cpu", False)
-    assert A.tooltip_text(app) == "Radiator: 803 RPM\nSYS_FAN2: 0 RPM"
-    app.set_label("f1", "   ")              # blank resets to default
-    assert app.label(app.sensors[1]) == "CPU_FAN1"
+    assert A.tooltip_text(app) == "CPU_FAN1: 803 RPM\nSYS_FAN2: 0 RPM"
+    assert app.cfg.visible == {"f4": True, "cpu": False}
 
 
 def test_tooltip_when_nothing_visible(app):
     for s in app.sensors:
-        app.cfg.prefs(s.key).visible = False
+        app.cfg.visible[s.key] = False
     assert "no sensors" in A.tooltip_text(app)
 
 
