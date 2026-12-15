@@ -1,0 +1,249 @@
+"""Line chart drawn straight onto a cairo context (no plotting library).
+
+Pure drawing code: takes pre-bucketed series, so it can be unit-tested on an
+ImageSurface without a display.
+"""
+from __future__ import annotations
+
+import math
+import time
+from dataclasses import dataclass
+from typing import Optional, Sequence
+
+from .sensors import FAN, PCT, TEMP
+
+PALETTE = [
+    "#e8590c", "#1c7ed6", "#2f9e44", "#ae3ec9", "#f59f00",
+    "#0c8599", "#d6336c", "#74b816", "#7048e8", "#868e96",
+]
+
+MARGIN_L, MARGIN_R, MARGIN_T, MARGIN_B = 56, 14, 26, 22
+MAX_GAP = 2          # bridge up to this many empty columns (timer jitter)
+
+
+def hex_rgb(h: str) -> tuple[float, float, float]:
+    h = h.lstrip("#")
+    return tuple(int(h[i:i + 2], 16) / 255 for i in (0, 2, 4))  # type: ignore[return-value]
+
+
+@dataclass
+class Series:
+    label: str
+    color: str
+    buckets: Sequence[Optional[tuple]]     # per column: (mean, lo, hi) or None
+
+
+def nice_ticks(lo: float, hi: float, target: int = 5) -> tuple[float, float, float]:
+    if hi <= lo:
+        hi = lo + 1
+    raw = (hi - lo) / target
+    mag = 10 ** math.floor(math.log10(raw))
+    step = next(m * mag for m in (1, 2, 2.5, 5, 10) if m * mag >= raw)
+    return math.floor(lo / step) * step, math.ceil(hi / step) * step, step
+
+
+def y_range(series: Sequence[Series], unit: str, banded: bool) -> Optional[tuple[float, float, float]]:
+    vals = []
+    for s in series:
+        for b in s.buckets:
+            if b is not None:
+                vals.extend((b[1], b[2]) if banded else (b[0],))
+    if not vals:
+        return None
+    lo, hi = min(vals), max(vals)
+    if unit in (FAN, PCT):
+        lo = 0.0
+        hi = max(hi * 1.08, 100.0 if unit == PCT else 500.0)
+        if unit == PCT:
+            hi = min(hi, 100.0)
+    else:
+        lo, hi = lo - 2, hi + 2
+    return nice_ticks(lo, hi)
+
+
+TIME_STEPS = (60, 120, 300, 600, 900, 1800, 3600, 2 * 3600, 3 * 3600, 6 * 3600)
+
+
+def time_ticks(t0: float, t1: float, max_ticks: int = 7) -> list[float]:
+    span = t1 - t0
+    step = next((s for s in TIME_STEPS if span / s <= max_ticks), TIME_STEPS[-1])
+    off = time.localtime(t1).tm_gmtoff          # align to local wall-clock
+    first = math.ceil((t0 + off) / step) * step - off
+    out, t = [], first
+    while t <= t1:
+        out.append(t)
+        t += step
+    return out
+
+
+def value_at(buckets: Sequence[Optional[tuple]], col: int) -> Optional[float]:
+    for d in range(MAX_GAP + 1):
+        for c in (col - d, col + d):
+            if 0 <= c < len(buckets) and buckets[c] is not None:
+                return buckets[c][0]
+    return None
+
+
+def fmt_value(v: float, unit: str) -> str:
+    return f"{v:.1f} {unit}" if unit == TEMP else f"{v:.0f} {unit}"
+
+
+def draw(cr, width: int, height: int, *, title: str, unit: str,
+         series: Sequence[Series], t0: float, t1: float,
+         fg: tuple[float, float, float], banded: bool = False,
+         hover_col: Optional[int] = None) -> None:
+    cr.select_font_face("Sans")
+    cr.set_font_size(11)
+    px, py = MARGIN_L, MARGIN_T
+    pw, ph = width - MARGIN_L - MARGIN_R, height - MARGIN_T - MARGIN_B
+
+    cr.set_source_rgb(*fg)
+    cr.set_font_size(12)
+    cr.move_to(px, 16)
+    cr.show_text(f"{title} ({unit})")
+    cr.set_font_size(10)
+    _draw_legend(cr, series, cr.get_current_point()[0] + 18, 16, width - MARGIN_R, fg)
+    if pw < 40 or ph < 30:
+        return
+
+    rng = y_range(series, unit, banded)
+    if rng is None:
+        cr.set_source_rgba(*fg, 0.6)
+        cr.move_to(px + pw / 2 - 30, py + ph / 2)
+        cr.show_text("No data yet" if series else "No sensors shown")
+        return
+    lo, hi, step = rng
+
+    def ty(v: float) -> float:
+        return py + ph - (v - lo) / (hi - lo) * ph
+
+    # grid + y labels
+    cr.set_line_width(1)
+    v = lo
+    while v <= hi + step / 2:
+        y = round(ty(v)) + 0.5
+        cr.set_source_rgba(*fg, 0.12)
+        cr.move_to(px, y)
+        cr.line_to(px + pw, y)
+        cr.stroke()
+        cr.set_source_rgba(*fg, 0.7)
+        txt = f"{v:g}"
+        ext = cr.text_extents(txt)
+        cr.move_to(px - 6 - ext.width, y + 3.5)
+        cr.show_text(txt)
+        v += step
+
+    # time labels
+    for t in time_ticks(t0, t1):
+        x = round(px + (t - t0) / (t1 - t0) * pw) + 0.5
+        cr.set_source_rgba(*fg, 0.08)
+        cr.move_to(x, py)
+        cr.line_to(x, py + ph)
+        cr.stroke()
+        txt = time.strftime("%H:%M", time.localtime(t))
+        ext = cr.text_extents(txt)
+        cr.set_source_rgba(*fg, 0.7)
+        cr.move_to(min(max(x - ext.width / 2, px), px + pw - ext.width), py + ph + 15)
+        cr.show_text(txt)
+
+    cr.save()
+    cr.rectangle(px, py, pw, ph)
+    cr.clip()
+    for s in series:
+        n = len(s.buckets)
+        if not n:
+            continue
+        rgb = hex_rgb(s.color)
+
+        def tx(c: int) -> float:
+            return px + (c + 0.5) / n * pw
+
+        segments: list[list[int]] = []
+        last = None
+        for c, b in enumerate(s.buckets):
+            if b is None:
+                continue
+            if last is None or c - last > MAX_GAP + 1:
+                segments.append([])
+            segments[-1].append(c)
+            last = c
+        if banded:
+            cr.set_source_rgba(*rgb, 0.16)
+            for seg in segments:
+                if len(seg) < 2:
+                    continue
+                cr.move_to(tx(seg[0]), ty(s.buckets[seg[0]][2]))
+                for c in seg[1:]:
+                    cr.line_to(tx(c), ty(s.buckets[c][2]))
+                for c in reversed(seg):
+                    cr.line_to(tx(c), ty(s.buckets[c][1]))
+                cr.close_path()
+                cr.fill()
+        cr.set_source_rgb(*rgb)
+        cr.set_line_width(1.8)
+        cr.set_line_join(1)   # ROUND
+        for seg in segments:
+            cr.move_to(tx(seg[0]), ty(s.buckets[seg[0]][0]))
+            if len(seg) == 1:
+                cr.rel_line_to(0.1, 0)
+            for c in seg[1:]:
+                cr.line_to(tx(c), ty(s.buckets[c][0]))
+            cr.stroke()
+    cr.restore()
+
+    if hover_col is not None and series:
+        _draw_hover(cr, series, unit, hover_col, t0, t1, px, py, pw, ph, fg)
+
+
+def _draw_legend(cr, series, x, y, x_max, fg) -> None:
+    for s in series:
+        w = cr.text_extents(s.label).x_advance + 26
+        if x + w > x_max:
+            cr.set_source_rgba(*fg, 0.6)
+            cr.move_to(x, y)
+            cr.show_text("…")
+            return
+        cr.set_source_rgb(*hex_rgb(s.color))
+        cr.rectangle(x, y - 8, 10, 10)
+        cr.fill()
+        cr.set_source_rgba(*fg, 0.85)
+        cr.move_to(x + 14, y)
+        cr.show_text(s.label)
+        x += w
+
+
+def _draw_hover(cr, series, unit, col, t0, t1, px, py, pw, ph, fg) -> None:
+    n = len(series[0].buckets)
+    if not 0 <= col < n:
+        return
+    x = round(px + (col + 0.5) / n * pw) + 0.5
+    cr.set_source_rgba(*fg, 0.45)
+    cr.set_line_width(1)
+    cr.move_to(x, py)
+    cr.line_to(x, py + ph)
+    cr.stroke()
+
+    t = t0 + (col + 0.5) / n * (t1 - t0)
+    rows = [(None, time.strftime("%H:%M:%S", time.localtime(t)))]
+    for s in series:
+        v = value_at(s.buckets, col)
+        if v is not None:
+            rows.append((s.color, f"{s.label}: {fmt_value(v, unit)}"))
+    cr.set_font_size(11)
+    w = max(cr.text_extents(r[1]).x_advance for r in rows) + 30
+    h = 16 * len(rows) + 8
+    bx = x + 10 if x + 10 + w < px + pw else x - 10 - w
+    by = py + 6
+    bg = 0.12 if sum(fg) > 1.5 else 0.97      # dark box on dark themes
+    cr.set_source_rgba(bg, bg, bg, 0.92)
+    cr.rectangle(bx, by, w, h)
+    cr.fill()
+    for i, (color, text) in enumerate(rows):
+        yy = by + 16 * (i + 1)
+        if color:
+            cr.set_source_rgb(*hex_rgb(color))
+            cr.rectangle(bx + 8, yy - 8, 10, 10)
+            cr.fill()
+        cr.set_source_rgb(*fg)
+        cr.move_to(bx + (24 if color else 8), yy)
+        cr.show_text(text)

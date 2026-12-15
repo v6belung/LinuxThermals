@@ -1,0 +1,71 @@
+# LinuxThermals
+
+A lightweight tray monitor for fan speeds and temperatures on Linux.
+
+- **Hover** the tray icon: current readings of the sensors you've picked
+  (CPU, GPU, fans by default).
+- **Click** it: a window with trend graphs (5 min / 15 min / 1 h / 6 h / 24 h),
+  one chart per unit (°C, RPM, %), synced hover crosshair, and a table of every
+  sensor with now/min/max. Tick sensors to chart them, double-click a name to
+  rename it ("Radiator", "Front intake"...).
+- **Right-click**: Open / Quit.
+
+It reads `/sys/class/hwmon` and NVIDIA's NVML directly: no root, no daemon, no
+`sensors` subprocesses, one timer every 2 s. Readings for the last 2 h are kept
+at full resolution, the last 24 h as per-minute mean/min/max (the band around
+the line in the 6 h / 24 h views), and the 24 h history survives reboots.
+
+## Requirements
+
+- Python 3.10+, GTK 3, PyGObject + pycairo, XApp (`gir1.2-xapp-1.0`). All
+  pre-installed on Linux Mint Cinnamon; XApp's status icon also works on
+  other desktops' tray (StatusNotifier) hosts.
+- Fan readings need your motherboard's Super I/O driver loaded. Many boards'
+  drivers are *not* auto-loaded: MSI AM5/Intel boards use the **NCT6687D**
+  (`sudo modprobe nct6683`; persist with
+  `echo nct6683 | sudo tee /etc/modules-load.d/nct6683.conf`), ASUS/ASRock
+  usually `nct6775`, Gigabyte `it87`. The window shows a hint if no fans are
+  found, and picks sensors up within a minute once the driver loads.
+
+## Install
+
+```bash
+git clone https://github.com/v6belung/LinuxThermals.git ~/LinuxThermals
+cd ~/LinuxThermals
+bash install.sh
+```
+
+Installs to `~/.local/bin/linuxthermals`, adds a menu entry and an XDG
+autostart entry (tray only), and starts it. Or build a `.deb` with
+`bash build-deb.sh`.
+
+## Usage
+
+```
+linuxthermals                open the window (starts the tray if not running)
+linuxthermals --background   tray only (what autostart runs)
+linuxthermals list           every sensor: key, reading, label
+pkill -x linuxthermals       stop
+```
+
+## Config
+
+`~/.config/linuxthermals/config.json`, written by the window; editable by hand:
+
+```json
+{
+  "interval_s": 2,
+  "range_s": 900,
+  "sensors": {
+    "nct6687@nct6683.2592/fan1": { "label": "Radiator", "visible": true },
+    "nvme@0000:61:00.0/temp1":   { "visible": true }
+  }
+}
+```
+
+Sensor keys are `chip@device/attr` with the device's PCI/I2C address, so they
+survive reboots and hwmon/NVMe renumbering. Find them with
+`linuxthermals list`.
+
+History: `~/.local/share/linuxthermals/history.json`. Log:
+`~/.local/share/linuxthermals/linuxthermals.log`.

@@ -1,0 +1,10 @@
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Packaging build artefacts
+*.deb
+*.sha256
+linuxthermals_*/
+build/
+*.egg-info/
