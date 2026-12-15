@@ -36,12 +36,21 @@ class ChartArea(Gtk.DrawingArea):
         self.connect("motion-notify-event", self._on_motion)
         self.connect("leave-notify-event", lambda *_: win.set_hover(None))
 
+    def _font(self) -> tuple[str, float]:
+        """(family, pixel size) of the widget's GTK font, as the table uses."""
+        desc = self.get_style_context().get_property("font", Gtk.StateFlags.NORMAL)
+        size = desc.get_size() / Pango.SCALE
+        if not desc.get_size_is_absolute():                  # points → pixels
+            dpi = self.get_screen().get_resolution()
+            size *= (dpi if dpi > 0 else 96.0) / 72.0
+        return desc.get_family() or chart.DEFAULT_FONT[0], size or chart.DEFAULT_FONT[1]
+
     def _plot_width(self) -> int:
-        return self.get_allocated_width() - chart.MARGIN_L - chart.MARGIN_R
+        return self.get_allocated_width() - chart.margin_l(self._font()[1]) - chart.MARGIN_R
 
     def _on_motion(self, _w, ev) -> None:
         pw = self._plot_width()
-        frac = (ev.x - chart.MARGIN_L) / pw if pw > 0 else -1
+        frac = (ev.x - chart.margin_l(self._font()[1])) / pw if pw > 0 else -1
         self.win.set_hover(frac if 0 <= frac <= 1 else None)
 
     def _on_draw(self, _w, cr) -> bool:
@@ -60,7 +69,8 @@ class ChartArea(Gtk.DrawingArea):
         hover = self.win.hover_frac
         chart.draw(cr, w, h, title=UNIT_TITLES[self.unit], unit=self.unit, series=series,
                    t0=t0, t1=t1, fg=(fg.red, fg.green, fg.blue), banded=tier.banded,
-                   hover_col=None if hover is None else min(int(hover * ncols), ncols - 1))
+                   hover_col=None if hover is None else min(int(hover * ncols), ncols - 1),
+                   font=self._font())
         return False
 
 
@@ -72,6 +82,10 @@ class MainWindow(Gtk.Window):
         self.colors: dict[str, str] = {}
         self._iters: dict[str, Gtk.TreeIter] = {}
         self._sensor_keys: tuple = ()
+        # Any write to the edited row cancels a rename in progress, so table
+        # updates pause while editing and a rebuild waits until it ends.
+        self._editing = False
+        self._rebuild_pending = False
 
         self.set_default_size(*app.cfg.window_size)
         self.set_icon_name("linuxthermals")
@@ -127,9 +141,8 @@ class MainWindow(Gtk.Window):
         sw.add(self.view)
         side.pack_start(sw, True, True, 0)
         hint = Gtk.Label(xalign=0, wrap=True)
-        hint.set_markup("<small>Tick a sensor to chart it and show it in the tray "
-                        "tooltip. Double-click a name to rename it (clear it to "
-                        "reset).</small>")
+        hint.set_markup("<small>Double-click a name to rename it; Enter saves, "
+                        "Esc cancels, clear it to reset.</small>")
         hint.set_margin_start(6)
         hint.set_margin_end(6)
         hint.set_margin_top(4)
@@ -147,17 +160,25 @@ class MainWindow(Gtk.Window):
     def _build_columns(self) -> None:
         toggle = Gtk.CellRendererToggle()
         toggle.connect("toggled", self._on_toggled)
-        self.view.append_column(Gtk.TreeViewColumn(
-            "", toggle, active=C_VISIBLE, visible=C_TOGGLE_VIS))
+        self.toggle_col = Gtk.TreeViewColumn("", toggle, active=C_VISIBLE, visible=C_TOGGLE_VIS)
+        self.view.append_column(self.toggle_col)
+        self.view.set_has_tooltip(True)
+        self.view.connect("query-tooltip", self._on_query_tooltip)
 
         swatch = Gtk.CellRendererText(text="   ")
         col = Gtk.TreeViewColumn("", swatch)
         col.set_cell_data_func(swatch, self._swatch_data)
         self.view.append_column(col)
 
-        name = Gtk.CellRendererText(ellipsize=Pango.EllipsizeMode.END)
+        # Not editable by default: GTK would then start a rename on a single
+        # click of an already-selected row. Double-click (row-activated) makes
+        # it editable just long enough to start the edit.
+        self.name_cell = name = Gtk.CellRendererText(ellipsize=Pango.EllipsizeMode.END)
+        name.connect("editing-started", self._on_editing_started)
+        name.connect("editing-canceled", lambda _r: self._editing_done())
         name.connect("edited", self._on_edited)
-        col = Gtk.TreeViewColumn("Sensor", name, text=C_LABEL, editable=C_EDITABLE, weight=C_WEIGHT)
+        self.view.connect("row-activated", self._on_row_activated)
+        col = self.name_col = Gtk.TreeViewColumn("Sensor", name, text=C_LABEL, weight=C_WEIGHT)
         col.set_expand(True)
         col.set_min_width(180)
         self.view.append_column(col)
@@ -174,6 +195,10 @@ class MainWindow(Gtk.Window):
 
     def rebuild(self) -> None:
         """Repopulate the table (sensor set or visibility changed)."""
+        if self._editing:
+            self._rebuild_pending = True
+            return
+        self._rebuild_pending = False
         app = self.app
         self._recolor()
         expanded = {self.store[p][C_LABEL] for p in self._expanded_paths()}
@@ -220,19 +245,25 @@ class MainWindow(Gtk.Window):
         """New sample: update numbers and redraw charts."""
         app = self.app
         if tuple(s.key for s in app.sensors) != self._sensor_keys:
-            self.rebuild()
-            return
-        h = app.history
-        for s in app.sensors:
-            it = self._iters.get(s.key)
-            if it is None:
-                continue
-            self.store.set(it, C_NOW, fmt(h.latest.get(s.key), s.unit),
-                           C_MIN, fmt(h.session_min.get(s.key), s.unit),
-                           C_MAX, fmt(h.session_max.get(s.key), s.unit))
+            self.rebuild()                # deferred while editing
+            if not self._editing:
+                return
+        if not self._editing:
+            self._update_rows()
         for unit, c in self.charts.items():
             c.set_visible(bool(app.visible_sensors(unit)))
             c.queue_draw()
+
+    def _update_rows(self) -> None:
+        h = self.app.history
+        ext = h.extremes(self.app.cfg.range_s, time.time())
+        for s in self.app.sensors:
+            it = self._iters.get(s.key)
+            if it is None:
+                continue
+            lo, hi = ext.get(s.key, (None, None))
+            self.store.set(it, C_NOW, fmt(h.latest.get(s.key), s.unit),
+                           C_MIN, fmt(lo, s.unit), C_MAX, fmt(hi, s.unit))
 
     def _key_at(self, path: str) -> Optional[str]:
         key = self.store[path][C_KEY]
@@ -243,10 +274,51 @@ class MainWindow(Gtk.Window):
         if key:
             self.app.set_visible(key, not self.store[path][C_VISIBLE])
 
+    def _on_row_activated(self, _view, path: Gtk.TreePath, column) -> None:
+        if column is self.name_col:
+            self.start_rename(path)
+
+    def start_rename(self, path: Gtk.TreePath) -> None:
+        if not self.store[path][C_EDITABLE]:          # category row
+            return
+        self.name_cell.set_property("editable", True)
+        self.view.set_cursor(path, self.name_col, True)
+        self.name_cell.set_property("editable", False)
+
+    def tooltip_at(self, x: int, y: int) -> Optional[tuple[Gtk.TreePath, str]]:
+        """Checkbox tooltip for widget coordinates (x, y), if over one."""
+        ok, x, y, _model, path, _it = self.view.get_tooltip_context(x, y, False)
+        if not ok:
+            return None
+        hit = self.view.get_path_at_pos(x, y)
+        if not hit or hit[1] is not self.toggle_col or not self.store[path][C_TOGGLE_VIS]:
+            return None
+        return path, "Show on the chart and in the tray tooltip"
+
+    def _on_query_tooltip(self, view, x, y, keyboard, tooltip) -> bool:
+        if keyboard:
+            return False
+        hit = self.tooltip_at(x, y)
+        if hit is None:
+            return False
+        tooltip.set_text(hit[1])
+        view.set_tooltip_cell(tooltip, hit[0], self.toggle_col, None)
+        return True
+
+    def _on_editing_started(self, _r, _editable, _path) -> None:
+        self._editing = True
+
+    def _editing_done(self) -> None:
+        self._editing = False
+        if self._rebuild_pending:
+            self.rebuild()
+
     def _on_edited(self, _r, path: str, text: str) -> None:
+        self._editing = False
         key = self._key_at(path)
         if key:
-            self.app.set_label(key, text)
+            self.app.set_label(key, text)       # rebuilds the table
+        self._editing_done()
 
     # ------------------------------------------------------------ misc
 
@@ -259,8 +331,7 @@ class MainWindow(Gtk.Window):
     def _on_range(self, button: Gtk.RadioButton, r: int) -> None:
         if button.get_active():
             self.app.set_range(r)
-            for c in self.charts.values():
-                c.queue_draw()
+            self.refresh()
 
     def _on_delete(self, *_a) -> bool:
         self.remember_size()

@@ -17,7 +17,13 @@ PALETTE = [
     "#0c8599", "#d6336c", "#74b816", "#7048e8", "#868e96",
 ]
 
-MARGIN_L, MARGIN_R, MARGIN_T, MARGIN_B = 56, 14, 26, 22
+MARGIN_R = 14
+DEFAULT_FONT = ("Sans", 11.0)   # (family, pixel size); the window passes the GTK font
+
+
+def margin_l(font_px: float) -> float:
+    """Room left of the plot for y-axis labels."""
+    return round(font_px * 5)
 MAX_GAP = 2          # bridge up to this many empty columns (timer jitter)
 
 
@@ -91,18 +97,20 @@ def fmt_value(v: float, unit: str) -> str:
 def draw(cr, width: int, height: int, *, title: str, unit: str,
          series: Sequence[Series], t0: float, t1: float,
          fg: tuple[float, float, float], banded: bool = False,
-         hover_col: Optional[int] = None) -> None:
-    cr.select_font_face("Sans")
-    cr.set_font_size(11)
-    px, py = MARGIN_L, MARGIN_T
-    pw, ph = width - MARGIN_L - MARGIN_R, height - MARGIN_T - MARGIN_B
-
+         hover_col: Optional[int] = None,
+         font: tuple[str, float] = DEFAULT_FONT) -> None:
+    family, fs = font
+    cr.select_font_face(family)
+    cr.set_font_size(fs)
+    px = margin_l(fs)
     cr.set_source_rgb(*fg)
-    cr.set_font_size(12)
-    cr.move_to(px, 16)
+    base = round(fs * 1.3)
+    cr.move_to(px, base)
     cr.show_text(f"{title} ({unit})")
-    cr.set_font_size(10)
-    _draw_legend(cr, series, cr.get_current_point()[0] + 18, 16, width - MARGIN_R, fg)
+    bottom = _draw_legend(cr, series, cr.get_current_point()[0] + fs * 1.5,
+                          base, px, width - MARGIN_R, fs * 1.4, fg)
+    py = bottom + fs * 0.9
+    pw, ph = width - px - MARGIN_R, height - py - round(fs * 2)
     if pw < 40 or ph < 30:
         return
 
@@ -129,7 +137,7 @@ def draw(cr, width: int, height: int, *, title: str, unit: str,
         cr.set_source_rgba(*fg, 0.7)
         txt = f"{v:g}"
         ext = cr.text_extents(txt)
-        cr.move_to(px - 6 - ext.width, y + 3.5)
+        cr.move_to(px - 6 - ext.width, y + fs * 0.35)
         cr.show_text(txt)
         v += step
 
@@ -143,7 +151,7 @@ def draw(cr, width: int, height: int, *, title: str, unit: str,
         txt = time.strftime("%H:%M", time.localtime(t))
         ext = cr.text_extents(txt)
         cr.set_source_rgba(*fg, 0.7)
-        cr.move_to(min(max(x - ext.width / 2, px), px + pw - ext.width), py + ph + 15)
+        cr.move_to(min(max(x - ext.width / 2, px), px + pw - ext.width), py + ph + fs * 1.4)
         cr.show_text(txt)
 
     cr.save()
@@ -195,21 +203,24 @@ def draw(cr, width: int, height: int, *, title: str, unit: str,
         _draw_hover(cr, series, unit, hover_col, t0, t1, px, py, pw, ph, fg)
 
 
-def _draw_legend(cr, series, x, y, x_max, fg) -> None:
+def _draw_legend(cr, series, x, y, x_min, x_max, line_h, fg) -> float:
+    """Draw swatch + label per series from (x, y), wrapping to x_min on the
+    next line when one does not fit. Returns the last baseline."""
+    fs = cr.get_font_matrix().xx
+    box = fs * 0.8
+    gap = fs * 0.4
     for s in series:
-        w = cr.text_extents(s.label).x_advance + 26
-        if x + w > x_max:
-            cr.set_source_rgba(*fg, 0.6)
-            cr.move_to(x, y)
-            cr.show_text("…")
-            return
+        w = box + gap + cr.text_extents(s.label).x_advance
+        if x + w > x_max and x > x_min:
+            x, y = x_min, y + line_h
         cr.set_source_rgb(*hex_rgb(s.color))
-        cr.rectangle(x, y - 8, 10, 10)
+        cr.rectangle(x, y - box, box, box)
         cr.fill()
         cr.set_source_rgba(*fg, 0.85)
-        cr.move_to(x + 14, y)
+        cr.move_to(x + box + gap, y)
         cr.show_text(s.label)
-        x += w
+        x += w + fs
+    return y
 
 
 def _draw_hover(cr, series, unit, col, t0, t1, px, py, pw, ph, fg) -> None:
@@ -229,9 +240,11 @@ def _draw_hover(cr, series, unit, col, t0, t1, px, py, pw, ph, fg) -> None:
         v = value_at(s.buckets, col)
         if v is not None:
             rows.append((s.color, f"{s.label}: {fmt_value(v, unit)}"))
-    cr.set_font_size(11)
-    w = max(cr.text_extents(r[1]).x_advance for r in rows) + 30
-    h = 16 * len(rows) + 8
+    fs = cr.get_font_matrix().xx
+    row_h = fs * 1.45
+    box = fs * 0.9
+    w = max(cr.text_extents(r[1]).x_advance for r in rows) + box + 20
+    h = row_h * len(rows) + fs * 0.7
     bx = x + 10 if x + 10 + w < px + pw else x - 10 - w
     by = py + 6
     bg = 0.12 if sum(fg) > 1.5 else 0.97      # dark box on dark themes
@@ -239,11 +252,11 @@ def _draw_hover(cr, series, unit, col, t0, t1, px, py, pw, ph, fg) -> None:
     cr.rectangle(bx, by, w, h)
     cr.fill()
     for i, (color, text) in enumerate(rows):
-        yy = by + 16 * (i + 1)
+        yy = by + row_h * (i + 1)
         if color:
             cr.set_source_rgb(*hex_rgb(color))
-            cr.rectangle(bx + 8, yy - 8, 10, 10)
+            cr.rectangle(bx + 8, yy - box * 0.85, box, box)
             cr.fill()
         cr.set_source_rgb(*fg)
-        cr.move_to(bx + (24 if color else 8), yy)
+        cr.move_to(bx + (box + 14 if color else 8), yy)
         cr.show_text(text)

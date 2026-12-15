@@ -11,7 +11,8 @@ and single-instance patterns come from there. Loading the Super I/O driver
 
 ## Commands
 ```bash
-python3 -m pytest -q                 # all tests, headless
+python3 -m pytest -q                 # all tests, headless (window tests skip)
+xvfb-run -a python3 -m pytest -q     # including window tests
 python3 -m linuxthermals list        # sensors without GTK
 python3 -m linuxthermals             # run from the checkout
 bash install.sh                      # user install + autostart + start
@@ -77,6 +78,12 @@ than 24 h are dropped on load.
 don't render as dots; gaps of ≤ `MAX_GAP` empty columns are bridged (timer
 jitter), longer gaps (app not running) break the line.
 
+**Renaming pauses table updates.** Any `store.set` on the row being edited
+cancels the rename, so while the name cell is editing `refresh()` only
+redraws charts and `rebuild()` is deferred until the edit ends. The name
+cell is not `editable` (GTK would rename on a click of a selected row);
+`row-activated` (double-click/Enter) makes it editable just to start the edit.
+
 **Window close hides.** `toggle()` treats "lost focus < 0.4 s ago" as
 focused, so a tray click hides an active window instead of re-raising it.
 
@@ -91,7 +98,9 @@ via prctl before taking the lock).
 `sys.path`).
 
 ## Testing
-Tests run without a display. `tests/test_app.py` builds `App` via
+Tests run without a display, except `tests/test_window.py` (real GTK
+window; skipped headless, run with `xvfb-run -a python3 -m pytest`, as CI
+does). `tests/test_app.py` builds `App` via
 `object.__new__` and sets only the attributes the logic touches: when adding
 `App` attributes used by `sample()`/prefs, add them to that fixture. Chart
 tests draw on a cairo `ImageSurface`. Sensor tests build a fake hwmon tree

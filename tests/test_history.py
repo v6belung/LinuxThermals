@@ -40,8 +40,19 @@ def test_minute_tier_aggregates():
     mean, lo, hi = (arr[idx[0]] for arr in h.minute.series["a"])
     assert (mean, lo, hi) == (14.5, 0.0, 29.0)
     assert "b" not in h.minute.series
-    assert h.session_min["a"] == 0.0 and h.session_max["a"] == 100.0
     assert h.latest == {"a": 100.0, "b": None}
+
+
+def test_extremes_follow_range():
+    h = History(2.0)
+    for i in range(30):                    # minute 0: 0..29
+        h.add(i * 2.0, {"a": float(i)})
+    h.add(60.0, {"a": 100.0})              # minute 1 (unflushed)
+    h.add(62.0, {"a": 50.0, "b": 7.0})
+    assert h.extremes(3, 62.0) == {"a": (50.0, 100.0), "b": (7.0, 7.0)}
+    assert h.extremes(300, 62.0)["a"] == (0.0, 100.0)
+    # minute tier: flushed minute 0 plus the in-progress minute 1
+    assert h.extremes(6 * 3600, 62.0) == {"a": (0.0, 100.0), "b": (7.0, 7.0)}
 
 
 def test_tier_for():

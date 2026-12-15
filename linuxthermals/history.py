@@ -116,20 +116,11 @@ class History:
         self.minute = Tier(60.0, self.MINUTE_SECONDS // 60, banded=True)
         self._acc_minute: Optional[int] = None
         self._acc: dict[str, list] = {}   # key -> [sum, n, lo, hi]
-        self.session_min: dict[str, float] = {}
-        self.session_max: dict[str, float] = {}
         self.latest: dict[str, Optional[float]] = {}
 
     def add(self, t: float, readings: dict[str, Optional[float]]) -> None:
         self.latest.update(readings)      # sensors not read this tick keep their value
         self.raw.push(t, {k: (v, v, v) for k, v in readings.items() if v is not None})
-        for k, v in readings.items():
-            if v is None:
-                continue
-            if v < self.session_min.get(k, math.inf):
-                self.session_min[k] = v
-            if v > self.session_max.get(k, -math.inf):
-                self.session_max[k] = v
 
         m = int(t // 60)
         if self._acc_minute is not None and m != self._acc_minute:
@@ -156,6 +147,24 @@ class History:
 
     def tier_for(self, range_s: float) -> Tier:
         return self.raw if range_s <= self.RAW_SECONDS else self.minute
+
+    def extremes(self, range_s: float, now: float) -> dict[str, tuple[float, float]]:
+        """key -> (min, max) over the last ``range_s`` seconds, from the tier
+        the chart uses (the minute tier also counts the unflushed minute)."""
+        tier = self.tier_for(range_s)
+        t0 = now - range_s
+        idx = [i for i in tier.indices() if tier.ts[i] >= t0]
+        out: dict[str, tuple[float, float]] = {}
+        for key, (_mean, lo, hi) in tier.series.items():
+            los = [v for v in (lo[i] for i in idx) if v == v]
+            if los:
+                out[key] = (min(los), max(v for v in (hi[i] for i in idx) if v == v))
+        if tier is self.minute:
+            for key, (_s, _n, a, b) in self._acc.items():
+                if key in out:
+                    a, b = min(a, out[key][0]), max(b, out[key][1])
+                out[key] = (a, b)
+        return out
 
     # ------------------------------------------------------------ persistence
 
