@@ -8,12 +8,15 @@ A lightweight tray monitor for temperatures, fan speeds and CPU/GPU load on Linu
   temperature, utilization and fan charts (temperature and utilization on a
   fixed 0–100 scale), synced hover crosshair, and a table of every sensor with
   now/min/max. Tick sensors to chart them and show them in the tooltip.
+- **Scroll back** through the last 24 h at any range: mouse wheel or drag on a
+  chart, or the timeline bar under the charts; **Now** returns to live.
 - **Right-click**: Open / Quit.
 
 It reads `/sys/class/hwmon` and NVIDIA's NVML directly: no root, no daemon, no
-`sensors` subprocesses, one timer every 2 s. Readings for the last 2 h are kept
-at full resolution, the last 24 h as per-minute mean/min/max (the band around
-the line in the 6 h / 24 h views), and the 24 h history survives reboots.
+`sensors` subprocesses, one timer every 2 s. Every reading of the last 24 h is
+kept in memory (about 10 MB), plus a per-minute mean/min/max that is saved to
+disk, so the 24 h history survives reboots (at per-minute detail). Charts draw
+the mean as a line with the min/max as a band around it.
 
 ## Requirements
 

@@ -1,12 +1,13 @@
 """Sample history in two fixed-size tiers.
 
-* raw: every sample (default 2 s) for the last 2 hours;
+* raw: every sample (default 2 s) for the last 24 hours;
 * minute: per-minute mean/min/max for the last 24 hours.
 
-Short chart ranges read the raw tier, long ones the minute tier, so a redraw
-touches at most a few thousand points per series. Values live in ``array``
-ring buffers (4 bytes a value), not lists of Python floats: ~40 sensors ×
-(3600 + 3 × 1440) points ≈ 1.3 MB.
+Ranges up to 2 h read the raw tier, longer ones the minute tier, so a redraw
+touches at most a few thousand points per series; the chart window is found
+by binary search, so scrolling back costs the same as the live view. Values
+live in ``array`` ring buffers (4 bytes a value), not lists of Python
+floats: ~40 sensors × (43200 + 3 × 1440) points ≈ 7.5 MB.
 
 The minute tier is saved to disk (``save``/``load``) so the 24 h trend
 survives logout and reboot.
@@ -64,23 +65,50 @@ class Tier:
         self.head = (i + 1) % self.cap
         self.n = min(self.n + 1, self.cap)
 
+    def _slot(self, k: int) -> int:
+        """Slot of the k-th oldest sample."""
+        return (self.head - self.n + k) % self.cap
+
+    def _bisect(self, t: float) -> int:
+        """Number of samples older than ``t`` (timestamps ascend)."""
+        lo, hi = 0, self.n
+        while lo < hi:
+            mid = (lo + hi) // 2
+            if self.ts[self._slot(mid)] < t:
+                lo = mid + 1
+            else:
+                hi = mid
+        return lo
+
+    def window(self, t0: float, t1: float) -> list[int]:
+        """Slots with t0 <= t < t1, oldest first."""
+        return [self._slot(k) for k in range(self._bisect(t0), self._bisect(t1))]
+
+    def oldest(self) -> Optional[float]:
+        return self.ts[self._slot(0)] if self.n else None
+
     def indices(self) -> Iterable[int]:
         """Slot indices, oldest first."""
         start = (self.head - self.n) % self.cap
         for k in range(self.n):
             yield (start + k) % self.cap
 
+    def grid(self, range_s: float, now: float, max_cols: int) -> tuple[float, float, int]:
+        """(t0, t1, ncols) for a chart of the last ``range_s`` seconds with at
+        most ``max_cols`` columns. Columns are a whole number of samples wide
+        and aligned to absolute time, so a sample stays in the same column
+        from one redraw to the next (no wobble); the chart advances one
+        column at a time and only the newest column changes."""
+        w = self.res * max(1, math.ceil(range_s / self.res / max(1, max_cols)))
+        ncols = max(2, round(range_s / w))
+        t1 = (math.floor(now / w) + 1) * w
+        return t1 - ncols * w, t1, ncols
+
     def columns(self, t0: float, t1: float, ncols: int) -> list[tuple[int, int]]:
-        """(slot, column) for every sample in [t0, t1], ncols columns."""
-        span = t1 - t0
-        out = []
-        for i in self.indices():
-            t = self.ts[i]
-            if t < t0 or t > t1:
-                continue
-            c = int((t - t0) / span * ncols)
-            out.append((i, min(c, ncols - 1)))
-        return out
+        """(slot, column) for every sample in [t0, t1), ncols columns."""
+        w = (t1 - t0) / ncols
+        ts = self.ts
+        return [(i, min(int((ts[i] - t0) // w), ncols - 1)) for i in self.window(t0, t1)]
 
     def buckets(self, key: str, cols: list[tuple[int, int]], ncols: int) -> list[Bucket]:
         arrs = self.series.get(key)
@@ -107,7 +135,8 @@ class Tier:
 
 
 class History:
-    RAW_SECONDS = 2 * 3600
+    RAW_SECONDS = 24 * 3600       # kept in memory only, not persisted
+    RAW_RANGE = 2 * 3600          # longest chart range drawn from the raw tier
     MINUTE_SECONDS = 24 * 3600
 
     def __init__(self, interval_s: float = 2.0):
@@ -144,21 +173,33 @@ class History:
                          {k: (s / n, lo, hi) for k, (s, n, lo, hi) in self._acc.items()})
         self._acc = {}
 
-    def tier_for(self, range_s: float) -> Tier:
-        return self.raw if range_s <= self.RAW_SECONDS else self.minute
+    def tier_for(self, range_s: float, end: Optional[float] = None) -> Tier:
+        """Tier for a chart of ``range_s`` seconds ending at ``end`` (None =
+        live). Raw only holds samples since the app started, so a view
+        entirely before that falls back to the persisted minute tier."""
+        if range_s > self.RAW_RANGE:
+            return self.minute
+        if end is None:
+            return self.raw
+        first = self.raw.oldest()
+        return self.raw if first is not None and first < end else self.minute
 
-    def extremes(self, range_s: float, now: float) -> dict[str, tuple[float, float]]:
-        """key -> (min, max) over the last ``range_s`` seconds, from the tier
-        the chart uses (the minute tier also counts the unflushed minute)."""
-        tier = self.tier_for(range_s)
-        t0 = now - range_s
-        idx = [i for i in tier.indices() if tier.ts[i] >= t0]
+    def oldest(self) -> Optional[float]:
+        ts = [t for t in (self.raw.oldest(), self.minute.oldest()) if t is not None]
+        return min(ts) if ts else None
+
+    def extremes(self, range_s: float, end: float, live: bool = True) -> dict[str, tuple[float, float]]:
+        """key -> (min, max) over the ``range_s`` seconds up to ``end``, from
+        the tier the chart uses (a live minute-tier view also counts the
+        unflushed minute)."""
+        tier = self.tier_for(range_s, None if live else end)
+        idx = tier.window(end - range_s, end + 1e-6)
         out: dict[str, tuple[float, float]] = {}
         for key, (_mean, lo, hi) in tier.series.items():
             los = [v for v in (lo[i] for i in idx) if v == v]
             if los:
                 out[key] = (min(los), max(v for v in (hi[i] for i in idx) if v == v))
-        if tier is self.minute:
+        if tier is self.minute and live:
             for key, (_s, _n, a, b) in self._acc.items():
                 if key in out:
                     a, b = min(a, out[key][0]), max(b, out[key][1])

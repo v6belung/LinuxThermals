@@ -74,19 +74,35 @@ expose every header (nct6687 shows fan1–fan10), mostly 0 RPM. Sensors with
 `default_visible=None` get decided on the first sample and that decision is
 not persisted; an explicit tick in the table is.
 
-**History in `array` rings, two tiers.** Raw tier for ranges ≤ 2 h; minute
-tier (mean/min/max, drawn as a band) beyond. Keeps redraws to a few thousand
+**History in `array` rings, two tiers.** Raw tier (24 h of samples, ~6 MB
+for ~40 sensors, memory only) for ranges ≤ 2 h; minute tier (mean/min/max)
+beyond, and for panned views entirely before the app started (raw is empty
+there). `Tier.window` bisects the ring, so a panned redraw costs the same as
+a live one. Every range draws mean + min/max band per
+column (raw columns take min/max over their samples; at 5 min a column is
+one sample, so the band is invisible). Keeps redraws to a few thousand
 points per series and memory ~1–2 MB. Only the minute tier is persisted
 (every 15 min and on quit, including SIGTERM at logout), and points older
 than 24 h are dropped on load.
 
 **Chart columns = min(plot_width/2, range/resolution)** so sparse ranges
-don't render as dots; gaps of ≤ `MAX_GAP` empty columns are bridged (timer
+don't render as dots. `Tier.grid` makes each column a whole number of
+samples wide and aligns columns to absolute time, so a sample never changes
+column between redraws. Columns anchored at `now - range` made spiky series
+(fans) wobble on ranges ≥ 15 min. Gaps of ≤ `MAX_GAP` empty columns are bridged (timer
 jitter), longer gaps (app not running) break the line.
 
 **No renaming, no help text.** Labels come only from `sensors.py`
 (driver labels, `BUILTIN_LABELS`, `_display_label`); the config stores just
 visibility. Old configs' `label` fields are ignored and dropped on next save.
+
+**Panning.** `MainWindow.view_end` (None = live) is shared by every chart
+and the table's min/max. Wheel / drag on a chart / the scrollbar under the
+charts pan. The scrollbar is thick (`TIMELINE_CSS`); "Now" sits at its right
+end, highlighted while panned. Clamped to the oldest stored sample; at/after
+now = live. A drag starts only after `DRAG_THRESHOLD_PX` (a click isn't a
+pan); scroll steps are never thresholded (hi-res wheels send 1/120-notch
+deltas). "Now" and reopening the window return to live.
 
 **Window close hides.** `toggle()` treats "lost focus < 0.4 s ago" as
 focused, so a tray click hides an active window instead of re-raising it.

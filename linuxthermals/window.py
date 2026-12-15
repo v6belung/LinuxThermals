@@ -1,5 +1,8 @@
 """Main window: range selector, one chart per unit, sensor table.
 
+Charts follow "now" unless scrolled back (wheel, drag or the scrollbar under
+them) through the stored 24 h; all charts and the table's min/max share the
+viewed window. "Now" or reopening the window returns to live.
 Closing the window only hides it; the tray keeps sampling.
 """
 from __future__ import annotations
@@ -20,6 +23,8 @@ if TYPE_CHECKING:
 
 RANGE_LABELS = {300: "5 min", 900: "15 min", 3600: "1 h", 6 * 3600: "6 h", 24 * 3600: "24 h"}
 
+DRAG_THRESHOLD_PX = 4    # a click on a chart is not a pan
+
 # Tree store columns. Category rows have an empty key and no checkbox.
 C_KEY, C_TOGGLE_VIS, C_VISIBLE, C_COLOR, C_LABEL, C_NOW, C_MIN, C_MAX, C_WEIGHT = range(9)
 
@@ -31,9 +36,15 @@ class ChartArea(Gtk.DrawingArea):
         self.unit = unit
         self.set_size_request(-1, 150)
         self.set_vexpand(True)
-        self.add_events(Gdk.EventMask.POINTER_MOTION_MASK | Gdk.EventMask.LEAVE_NOTIFY_MASK)
+        self.add_events(Gdk.EventMask.POINTER_MOTION_MASK | Gdk.EventMask.LEAVE_NOTIFY_MASK
+                        | Gdk.EventMask.SCROLL_MASK | Gdk.EventMask.SMOOTH_SCROLL_MASK
+                        | Gdk.EventMask.BUTTON_PRESS_MASK | Gdk.EventMask.BUTTON_RELEASE_MASK)
+        self._drag: Optional[list] = None       # [x, view end at press, moving]
         self.connect("draw", self._on_draw)
         self.connect("motion-notify-event", self._on_motion)
+        self.connect("scroll-event", self._on_scroll)
+        self.connect("button-press-event", self._on_press)
+        self.connect("button-release-event", self._on_release)
         self.connect("leave-notify-event", lambda *_: win.set_hover(None))
 
     def _font(self) -> tuple[str, float]:
@@ -50,17 +61,43 @@ class ChartArea(Gtk.DrawingArea):
 
     def _on_motion(self, _w, ev) -> None:
         px, pw = self._layout()
+        if self._drag is not None and pw > 0:
+            x0, end0, moving = self._drag
+            if moving or abs(ev.x - x0) >= DRAG_THRESHOLD_PX:
+                self._drag[2] = True
+                self.win.pan_to(end0 - (ev.x - x0) / pw * self.win.app.cfg.range_s)
         frac = (ev.x - px) / pw if pw > 0 else -1
         self.win.set_hover(frac if 0 <= frac <= 1 else None)
+
+    def _on_scroll(self, _w, ev) -> bool:
+        """Wheel up/left = back in time, a tenth of the range per notch."""
+        d = {Gdk.ScrollDirection.UP: -1, Gdk.ScrollDirection.LEFT: -1,
+             Gdk.ScrollDirection.DOWN: 1, Gdk.ScrollDirection.RIGHT: 1}.get(ev.direction)
+        if d is None:                                       # smooth scrolling
+            ok, dx, dy = ev.get_scroll_deltas()
+            d = (dx + dy) if ok else 0
+        if d:
+            self.win.pan_by(d * self.win.app.cfg.range_s / 10)
+        return True
+
+    def _on_press(self, _w, ev) -> bool:
+        if ev.button == 1 and ev.type == Gdk.EventType.BUTTON_PRESS:
+            self._drag = [ev.x, self.win.view_end_or_now(), False]
+        return False
+
+    def _on_release(self, _w, ev) -> bool:
+        if ev.button == 1:
+            self._drag = None
+        return False
 
     def _on_draw(self, _w, cr) -> bool:
         app = self.win.app
         w, h = self.get_allocated_width(), self.get_allocated_height()
         range_s = app.cfg.range_s
-        tier = app.history.tier_for(range_s)
-        ncols = max(2, min(int(self._layout()[1]) // 2, int(range_s / tier.res)))
-        t1 = time.time()
-        t0 = t1 - range_s
+        end = self.win.view_end
+        tier = app.history.tier_for(range_s, end)
+        t0, t1, ncols = tier.grid(range_s, end if end is not None else time.time(),
+                                  int(self._layout()[1]) // 2)
         cols = tier.columns(t0, t1, ncols)
         series = [chart.Series(s.label, self.win.colors.get(s.key, "#888888"),
                                tier.buckets(s.key, cols, ncols))
@@ -68,17 +105,46 @@ class ChartArea(Gtk.DrawingArea):
         fg = self.get_style_context().get_color(Gtk.StateFlags.NORMAL)
         hover = self.win.hover_frac
         chart.draw(cr, w, h, title=UNIT_TITLES[self.unit], unit=self.unit, series=series,
-                   t0=t0, t1=t1, fg=(fg.red, fg.green, fg.blue), banded=tier.banded,
+                   t0=t0, t1=t1, fg=(fg.red, fg.green, fg.blue), banded=True,
                    hover_col=None if hover is None else min(int(hover * ncols), ncols - 1),
                    font=self._font())
         return False
 
 
+# Thick timeline scrollbar: themes draw a thin (often hover-only) slider,
+# too small a target for dragging through 24 h.
+TIMELINE_CSS = b"""
+scrollbar.lt-timeline, scrollbar.lt-timeline trough {
+    min-height: 22px;
+}
+scrollbar.lt-timeline trough {
+    background-color: alpha(currentColor, 0.10);
+    border-radius: 6px;
+}
+scrollbar.lt-timeline slider {
+    min-height: 22px;
+    min-width: 80px;
+    margin: 0;
+    border: none;
+    border-radius: 6px;
+}
+"""
+
+
+def _install_css() -> None:
+    provider = Gtk.CssProvider()
+    provider.load_from_data(TIMELINE_CSS)
+    Gtk.StyleContext.add_provider_for_screen(
+        Gdk.Screen.get_default(), provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+
+
 class MainWindow(Gtk.Window):
     def __init__(self, app: "App"):
         super().__init__(title="LinuxThermals")
+        _install_css()
         self.app = app
         self.hover_frac: Optional[float] = None
+        self.view_end: Optional[float] = None    # None = live, else end of viewed window
         self.colors: dict[str, str] = {}
         self._iters: dict[str, Gtk.TreeIter] = {}
         self._sensor_keys: tuple = ()
@@ -103,6 +169,7 @@ class MainWindow(Gtk.Window):
             b.connect("toggled", self._on_range, r)
             rbox.pack_start(b, False, False, 0)
         header.pack_start(rbox)
+        self.header = header
 
         outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         self.add(outer)
@@ -128,6 +195,27 @@ class MainWindow(Gtk.Window):
             c.set_no_show_all(True)
             self.charts_box.pack_start(c, True, True, 0)
 
+        self.adj = Gtk.Adjustment()
+        self._adj_handler = self.adj.connect("value-changed", self._on_adj)
+        scroll = Gtk.Scrollbar(orientation=Gtk.Orientation.HORIZONTAL, adjustment=self.adj)
+        scroll.get_style_context().add_class("lt-timeline")
+        scroll.set_valign(Gtk.Align.CENTER)
+        self.now_button = Gtk.Button(label="Now", tooltip_text="Back to the live view",
+                                     image=Gtk.Image.new_from_icon_name(
+                                         "go-last-symbolic", Gtk.IconSize.BUTTON),
+                                     always_show_image=True,
+                                     image_position=Gtk.PositionType.RIGHT)
+        self.now_button.connect("clicked", lambda *_: self.pan_to(None))
+        timeline = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        timeline.set_margin_start(8)
+        timeline.set_margin_end(8)
+        timeline.set_margin_bottom(8)
+        timeline.pack_start(scroll, True, True, 0)
+        timeline.pack_start(self.now_button, False, False, 0)
+        right = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        right.pack_start(self.charts_box, True, True, 0)
+        right.pack_start(timeline, False, False, 0)
+
         sw = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER)
         sw.set_size_request(470, -1)
         self.store = Gtk.TreeStore(str, bool, bool, str, str, str, str, str, int)
@@ -137,7 +225,7 @@ class MainWindow(Gtk.Window):
         # Table on the left, charts on the right (reads better, and the table's
         # scrollbar doesn't cover the values at the window edge).
         paned.pack1(sw, resize=False, shrink=False)
-        paned.pack2(self.charts_box, resize=True, shrink=False)
+        paned.pack2(right, resize=True, shrink=False)
 
         self.rebuild()
 
@@ -210,13 +298,15 @@ class MainWindow(Gtk.Window):
             self.rebuild()                # calls back here
             return
         self._update_rows()
+        self._update_scroll()
         for unit, c in self.charts.items():
             c.set_visible(bool(app.visible_sensors(unit)))
             c.queue_draw()
 
     def _update_rows(self) -> None:
         h = self.app.history
-        ext = h.extremes(self.app.cfg.range_s, time.time())
+        live = self.view_end is None
+        ext = h.extremes(self.app.cfg.range_s, self.view_end_or_now(), live)
         for s in self.app.sensors:
             it = self._iters.get(s.key)
             if it is None:
@@ -230,6 +320,54 @@ class MainWindow(Gtk.Window):
         if key:
             self.app.set_visible(key, not self.store[path][C_VISIBLE])
 
+    # ------------------------------------------------------------ panning
+
+    def view_end_or_now(self) -> float:
+        return self.view_end if self.view_end is not None else time.time()
+
+    def pan_by(self, dt: float) -> None:
+        self.pan_to(self.view_end_or_now() + dt)
+
+    def pan_to(self, end: Optional[float]) -> None:
+        """Show the window ending at ``end``; None, or now or later, = live.
+        Clamped so the view never starts before the oldest stored sample."""
+        if end is not None:
+            now = time.time()
+            rng = self.app.cfg.range_s
+            first = self.app.history.oldest()
+            if first is not None:
+                end = max(end, first + rng)
+            if first is None or end >= now:
+                end = None
+        if end != self.view_end:
+            self.view_end = end
+            self.refresh()
+
+    def _update_scroll(self) -> None:
+        """Scrollbar spans the stored history; the thumb is the viewed range."""
+        now = time.time()
+        rng = self.app.cfg.range_s
+        first = self.app.history.oldest()
+        lower = min(first if first is not None else now, now - rng)
+        end = self.view_end_or_now()
+        self.adj.handler_block(self._adj_handler)
+        self.adj.configure(end - rng, lower, now, rng / 10, rng, rng)
+        self.adj.handler_unblock(self._adj_handler)
+        live = self.view_end is None
+        self.now_button.set_sensitive(not live)
+        ctx = self.now_button.get_style_context()
+        (ctx.remove_class if live else ctx.add_class)("suggested-action")
+        if live:
+            self.header.set_subtitle(None)
+        else:
+            fmt_t = lambda t: time.strftime("%H:%M", time.localtime(t))  # noqa: E731
+            self.header.set_subtitle(f"{fmt_t(end - rng)} – {fmt_t(end)}")
+
+    def _on_adj(self, adj: Gtk.Adjustment) -> None:
+        end = adj.get_value() + adj.get_page_size()
+        # upper is "now" as of the last tick: pulled to the right end = live
+        self.pan_to(None if end >= adj.get_upper() - 0.5 else end)
+
     # ------------------------------------------------------------ misc
 
     def set_hover(self, frac: Optional[float]) -> None:
@@ -241,6 +379,8 @@ class MainWindow(Gtk.Window):
     def _on_range(self, button: Gtk.RadioButton, r: int) -> None:
         if button.get_active():
             self.app.set_range(r)
+            end, self.view_end = self.view_end, None
+            self.pan_to(end)              # re-clamp for the new range
             self.refresh()
 
     def _on_delete(self, *_a) -> bool:
@@ -267,6 +407,7 @@ class MainWindow(Gtk.Window):
             self.present_window()
 
     def present_window(self) -> None:
+        self.view_end = None              # reopening always shows "now"
         self.show_all()
         self.refresh()
         self.present_with_time(Gtk.get_current_event_time() or Gdk.CURRENT_TIME)
