@@ -89,7 +89,11 @@ than 24 h are dropped on load.
 don't render as dots. `Tier.grid` makes each column a whole number of
 samples wide and aligns columns to absolute time, so a sample never changes
 column between redraws. Columns anchored at `now - range` made spiky series
-(fans) wobble on ranges ≥ 15 min. Gaps of ≤ `MAX_GAP` empty columns are bridged (timer
+(fans) wobble on ranges ≥ 15 min. Boundaries sit half a sample period off the samples' own phase
+(`Tier._phase`, sticky): on whole seconds, a timer firing near a boundary
+plus read time made the 5 min chart step 0 or 2 columns per tick. The live
+view ends at the newest sample (`History.live_end`), never the clock: any
+redraw between samples (resize, hover) otherwise shifted the chart early. Gaps of ≤ `MAX_GAP` empty columns are bridged (timer
 jitter), longer gaps (app not running) break the line.
 
 **No renaming, no help text.** Labels come only from `sensors.py`

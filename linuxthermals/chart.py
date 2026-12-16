@@ -103,7 +103,7 @@ def draw(cr, width: int, height: int, *, title: str, unit: str,
     cr.show_text(f"{title} ({UNIT_SYMBOL[unit]})")
     bottom = _draw_legend(cr, series, cr.get_current_point()[0] + fs * 1.5,
                           base, px, px + pw, fs * 1.4, fg)
-    py = bottom + fs * 0.9
+    py = bottom + fs * 1.8      # clear of the top y label
     ph = height - py - round(fs * 2)
     if pw < 40 or ph < 30:
         return
@@ -130,7 +130,7 @@ def draw(cr, width: int, height: int, *, title: str, unit: str,
         cr.set_source_rgba(*fg, 0.7)
         txt = f"{v:g}"
         ext = cr.text_extents(txt)
-        cr.move_to(px - 6 - ext.width, y + fs * 0.35)
+        cr.move_to(px - round(fs * 0.7) - ext.width, y + fs * 0.35)
         cr.show_text(txt)
         v += step
 

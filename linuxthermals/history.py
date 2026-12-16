@@ -17,6 +17,7 @@ from __future__ import annotations
 import json
 import math
 import os
+import time
 from array import array
 from typing import Iterable, Optional
 
@@ -29,6 +30,7 @@ Bucket = Optional[tuple]          # (mean, lo, hi) or None
 class Tier:
     def __init__(self, res: float, cap: int, banded: bool):
         self.res = res
+        self._off = 0.0               # grid phase, see _phase()
         self.cap = cap
         self.banded = banded      # False: lo/hi are the mean array itself
         self.ts = array("d", [NAN]) * cap
@@ -87,6 +89,9 @@ class Tier:
     def oldest(self) -> Optional[float]:
         return self.ts[self._slot(0)] if self.n else None
 
+    def newest(self) -> Optional[float]:
+        return self.ts[self._slot(self.n - 1)] if self.n else None
+
     def indices(self) -> Iterable[int]:
         """Slot indices, oldest first."""
         start = (self.head - self.n) % self.cap
@@ -98,11 +103,28 @@ class Tier:
         most ``max_cols`` columns. Columns are a whole number of samples wide
         and aligned to absolute time, so a sample stays in the same column
         from one redraw to the next (no wobble); the chart advances one
-        column at a time and only the newest column changes."""
+        column at a time and only the newest column changes.
+
+        Boundaries are offset to fall half a sample period from where the
+        samples land (the timer's sub-second phase plus read time): aligned
+        to whole seconds instead, a timer firing near a boundary put
+        samples alternately in neighbouring columns and the chart stepped
+        0 or 2 columns per tick."""
         w = self.res * max(1, math.ceil(range_s / self.res / max(1, max_cols)))
         ncols = max(2, round(range_s / w))
-        t1 = (math.floor(now / w) + 1) * w
+        off = self._phase()
+        t1 = (math.floor((now - off) / w) + 1) * w + off
         return t1 - ncols * w, t1, ncols
+
+    def _phase(self) -> float:
+        """Grid offset in [0, res). Sticky: re-centred on the newest sample
+        only once samples come within a quarter period of a boundary, so
+        read-time jitter doesn't nudge the whole chart every tick."""
+        if self.n:
+            t = self.newest()
+            if not self.res / 4 <= (t - self._off) % self.res <= self.res * 3 / 4:
+                self._off = (t - self.res / 2) % self.res
+        return self._off
 
     def columns(self, t0: float, t1: float, ncols: int) -> list[tuple[int, int]]:
         """(slot, column) for every sample in [t0, t1), ncols columns."""
@@ -183,6 +205,15 @@ class History:
             return self.raw
         first = self.raw.oldest()
         return self.raw if first is not None and first < end else self.minute
+
+    def live_end(self) -> float:
+        """End of the live view: the newest sample, not the clock. Charts
+        are then a function of the data alone and move only when a sample
+        arrives; with the clock, any redraw between samples (resize, hover)
+        that crossed a column boundary shifted the chart early, leaving the
+        newest column empty until the sample came."""
+        t = self.raw.newest()
+        return t if t is not None else time.time()
 
     def oldest(self) -> Optional[float]:
         ts = [t for t in (self.raw.oldest(), self.minute.oldest()) if t is not None]

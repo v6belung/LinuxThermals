@@ -97,7 +97,7 @@ def test_pan_back_and_return_to_live(win, monkeypatch):
     now = W.time.time()
     h.__init__(2.0)                          # 20 min of samples, oldest first
     for i in range(600):
-        h.add(now - 1200 + i * 2, {"cpu": 40.0 + i % 3, "f1": 1000.0 + i})
+        h.add(now - 1198 + i * 2, {"cpu": 40.0 + i % 3, "f1": 1000.0 + i})
     win.app.cfg.range_s = 300
 
     win.pan_by(-600)
@@ -143,7 +143,7 @@ def test_small_smooth_scroll_steps_pan_from_live(win):
     now = W.time.time()
     h.__init__(2.0)
     for i in range(600):
-        h.add(now - 1200 + i * 2, {"cpu": 40.0})
+        h.add(now - 1198 + i * 2, {"cpu": 40.0})
     win.app.cfg.range_s = 300
     chart_t = win.charts[TEMP]
     for _ in range(5):                       # hi-res wheel: 1/120 of a notch
@@ -169,7 +169,7 @@ def test_click_is_not_a_pan_but_drag_is(win):
     now = W.time.time()
     h.__init__(2.0)
     for i in range(600):
-        h.add(now - 1200 + i * 2, {"cpu": 40.0})
+        h.add(now - 1198 + i * 2, {"cpu": 40.0})
     win.app.cfg.range_s = 300
     c = win.charts[TEMP]
     c._on_press(None, _Btn(200))

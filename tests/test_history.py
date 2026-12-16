@@ -1,5 +1,7 @@
 import math
 
+import pytest
+
 from linuxthermals.history import History, Tier
 
 
@@ -139,3 +141,34 @@ def test_extremes_of_panned_window():
         h.add(1000.0 + i * 2, {"a": float(i)})
     # 20 s ending at t=1100: samples 1080..1100 → values 40..50
     assert h.extremes(20, 1100.0, live=False)["a"] == (40.0, 50.0)
+
+
+def test_grid_steps_one_column_per_sample_whatever_the_timer_phase():
+    """Timer firing just before a whole-second boundary, read time jittering
+    across it: every new sample must still move the chart exactly one
+    column (aligned to whole seconds it stepped 0 or 2)."""
+    t = Tier(2.0, 2000, banded=False)
+    jitter = (0.05, 0.15, 0.08, 0.20, 0.11, 0.06, 0.17)
+    prev = None
+    for i in range(300):
+        ts = 1000.0 + i * 2.0 + 1.88 + jitter[i % len(jitter)]
+        t.push(ts, {"a": (1.0,) * 3})
+        t0, t1, n = t.grid(300, ts + 0.001, 400)
+        assert n == 150 and t0 <= ts < t1
+        cols = t.columns(t0, t1, n)
+        assert cols[-1][1] == n - 1                       # newest in last column
+        assert len({c for _, c in cols}) == len(cols)     # one sample per column
+        if prev is not None:
+            assert t1 - prev == pytest.approx(2.0)
+        prev = t1
+
+
+def test_live_end_is_the_newest_sample_not_the_clock():
+    """Redraws between samples (resize, hover) must not move the live chart."""
+    h = History(2.0)
+    h.add(1000.9, {"a": 1.0})
+    h.add(1002.9, {"a": 2.0})
+    assert h.live_end() == 1002.9
+    t0, t1, n = h.raw.grid(300, h.live_end(), 400)
+    cols = h.raw.columns(t0, t1, n)
+    assert cols[-1][1] == n - 1                   # newest sample in the last column

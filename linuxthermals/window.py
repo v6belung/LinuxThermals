@@ -96,7 +96,7 @@ class ChartArea(Gtk.DrawingArea):
         range_s = app.cfg.range_s
         end = self.win.view_end
         tier = app.history.tier_for(range_s, end)
-        t0, t1, ncols = tier.grid(range_s, end if end is not None else time.time(),
+        t0, t1, ncols = tier.grid(range_s, self.win.view_end_or_now(),
                                   int(self._layout()[1]) // 2)
         cols = tier.columns(t0, t1, ncols)
         series = [chart.Series(s.label, self.win.colors.get(s.key, "#888888"),
@@ -323,7 +323,7 @@ class MainWindow(Gtk.Window):
     # ------------------------------------------------------------ panning
 
     def view_end_or_now(self) -> float:
-        return self.view_end if self.view_end is not None else time.time()
+        return self.view_end if self.view_end is not None else self.app.history.live_end()
 
     def pan_by(self, dt: float) -> None:
         self.pan_to(self.view_end_or_now() + dt)
@@ -332,7 +332,7 @@ class MainWindow(Gtk.Window):
         """Show the window ending at ``end``; None, or now or later, = live.
         Clamped so the view never starts before the oldest stored sample."""
         if end is not None:
-            now = time.time()
+            now = self.app.history.live_end()
             rng = self.app.cfg.range_s
             first = self.app.history.oldest()
             if first is not None:
@@ -345,7 +345,7 @@ class MainWindow(Gtk.Window):
 
     def _update_scroll(self) -> None:
         """Scrollbar spans the stored history; the thumb is the viewed range."""
-        now = time.time()
+        now = self.app.history.live_end()
         rng = self.app.cfg.range_s
         first = self.app.history.oldest()
         lower = min(first if first is not None else now, now - rng)
