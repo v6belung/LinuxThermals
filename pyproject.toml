@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "linuxthermals"
-version = "0.3.1"
+version = "0.4.0"
 description = "Tray icon + trend window for fan speeds and temperatures"
 requires-python = ">=3.10"
 dependencies = []
