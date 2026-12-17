@@ -59,6 +59,16 @@ rescale; only the RPM chart scales to the data. It is a separate unit from `PCT`
 the previous read (first read → None); NVIDIA via NVML utilization rates,
 AMD via DRM `gpu_busy_percent`.
 
+**Colour = component, line style = series.** `sensors.family()` puts
+each sensor in CPU / GPU / storage / other (board `CPU*`/`PUMP*` fan headers
+count as CPU); `chart.FAMILY_COLORS` gives each family one colour (light
+and dark theme variants), the same in every chart, so ticking a sensor
+never recolours another. Within a family in one chart, series differ by dash
+(`chart.DASHES`, by rank among shown sensors). The palette avoids red-vs-
+green: orange CPU, blue GPU, violet storage, grey rest, checked under
+protan/deutan simulation. The table swatch draws the same line sample.
+No user colour choice.
+
 **Rediscovery every 60 s** picks up drivers loaded after start. The window
 rebuilds its table when the key list changes.
 

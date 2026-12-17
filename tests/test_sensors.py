@@ -135,3 +135,16 @@ def test_util_sorts_with_cpu_and_gpu():
     found = S.order([mk("n", "nvme", S.TEMP), mk("g", "nvidia", S.UTIL), mk("c", "cpu", S.UTIL)])
     assert [s.key for s in found] == ["c", "g", "n"]
     assert S.fmt(12.4, S.UTIL) == "12 %"
+
+
+def test_family():
+    from linuxthermals.sensors import FAN, TEMP, UTIL, Sensor, family
+
+    def f(chip, label, unit=TEMP):
+        return family(Sensor("k", chip, label, unit, lambda: None))
+    assert f("k10temp", "CPU Tctl") == f("cpu", "CPU load", UTIL) == "cpu"
+    assert f("nct6687", "CPU_FAN1", FAN) == f("nct6687", "PUMP_FAN1", FAN) == "cpu"
+    assert f("nct6687", "SYS_FAN1", FAN) == f("nct6687", "CPU temp") == "other"
+    assert f("nvidia", "GPU fan 1", FAN) == f("amdgpu", "GPU edge") == "gpu"
+    assert f("nvme", "NVMe") == f("drivetemp", "sda") == "storage"
+    assert f("spd5118", "RAM") == f("r8169_0_600:00", "Ethernet PHY") == "other"

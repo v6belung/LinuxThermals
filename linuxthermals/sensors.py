@@ -357,6 +357,28 @@ def _priority(s: Sensor) -> int:
     return 5
 
 
+# Component families: what a sensor is about. Charts colour by family, so a
+# component has the same colour in every chart.
+CPU, GPU, STORAGE, OTHER = "cpu", "gpu", "storage", "other"
+_CPU_CHIPS = {"cpu", "k10temp", "coretemp", "zenpower"}
+_GPU_CHIPS = {"nvidia", "amdgpu", "radeon", "nouveau", "i915", "xe"}
+_STORAGE_CHIPS = {"nvme", "drivetemp"}
+
+
+def family(s: Sensor) -> str:
+    """CPU / GPU / STORAGE / OTHER. Board fan headers named CPU* or PUMP*
+    cool the CPU, so they belong to it."""
+    if s.chip in _CPU_CHIPS:
+        return CPU
+    if s.chip in _GPU_CHIPS:
+        return GPU
+    if s.chip in _STORAGE_CHIPS:
+        return STORAGE
+    if s.unit in (FAN, PCT) and s.label.upper().startswith(("CPU", "PUMP", "AIO")):
+        return CPU
+    return OTHER
+
+
 def order(sensors: list[Sensor]) -> list[Sensor]:
     """CPU, GPU, board, RAM, disks, rest; discovery order within a group."""
     return sorted(sensors, key=_priority)

@@ -10,12 +10,21 @@ import time
 from dataclasses import dataclass
 from typing import Optional, Sequence
 
-from .sensors import PCT, TEMP, UNIT_SYMBOL, UTIL, fmt
+from .sensors import CPU, GPU, OTHER, PCT, STORAGE, TEMP, UNIT_SYMBOL, UTIL, Sensor, family, fmt
 
-PALETTE = [
-    "#e8590c", "#1c7ed6", "#2f9e44", "#ae3ec9", "#f59f00",
-    "#0c8599", "#d6336c", "#74b816", "#7048e8", "#868e96",
-]
+# One colour per component family, (light theme, dark theme). Chosen to stay
+# apart under red-green colour blindness: CPU vs GPU is orange vs blue, the
+# safest pair; storage is violet; everything else neutral. No red, no green.
+FAMILY_COLORS = {
+    CPU: ("#E69F00", "#E69F00"),
+    GPU: ("#0072B2", "#56B4E9"),
+    STORAGE: ("#A64DEB", "#A64DEB"),
+    OTHER: ("#555555", "#D8D8D8"),
+}
+# Within a family (in one chart), series differ by line style, not shade.
+DASHES: tuple[tuple[float, ...], ...] = (
+    (), (6.0, 4.0), (1.5, 3.0), (9.0, 3.0, 1.5, 3.0), (14.0, 4.0),
+)
 
 MARGIN_R = 14
 DEFAULT_FONT = ("Sans", 11.0)   # (family, pixel size); the window passes the GTK font
@@ -44,6 +53,34 @@ class Series:
     label: str
     color: str
     buckets: Sequence[Optional[tuple]]     # per column: (mean, lo, hi) or None
+    dash: Sequence[float] = ()             # cairo dash pattern; () = solid
+
+
+def styles(visible: Sequence[Sensor], dark: bool) -> dict[str, tuple[str, tuple[float, ...]]]:
+    """key → (colour, dash) for the sensors shown in one chart. The colour
+    depends only on the sensor's family, so it never changes; the dash is its
+    rank among the shown sensors of that family."""
+    out: dict[str, tuple[str, tuple[float, ...]]] = {}
+    rank: dict[str, int] = {}
+    for s in visible:
+        f = family(s)
+        i = rank.get(f, 0)
+        rank[f] = i + 1
+        out[s.key] = (FAMILY_COLORS[f][dark], DASHES[i % len(DASHES)])
+    return out
+
+
+def draw_swatch(cr, x: float, y: float, w: float, color: str,
+                dash: Sequence[float], width: float = 2.5) -> None:
+    """A short line sample centred on y: the legend for a series."""
+    cr.save()
+    cr.set_source_rgb(*hex_rgb(color))
+    cr.set_line_width(width)
+    cr.set_dash(list(dash))
+    cr.move_to(x, y)
+    cr.line_to(x + w, y)
+    cr.stroke()
+    cr.restore()
 
 
 def nice_ticks(lo: float, hi: float, target: int = 5) -> tuple[float, float, float]:
@@ -191,6 +228,7 @@ def _draw_series(cr, s: Series, px, pw, ty, banded: bool) -> None:
     cr.set_source_rgb(*rgb)
     cr.set_line_width(1.8)
     cr.set_line_join(1)   # ROUND
+    cr.set_dash(list(s.dash))
     for seg in segments:
         cr.move_to(tx(seg[0]), ty(s.buckets[seg[0]][0]))
         if len(seg) == 1:
@@ -198,21 +236,20 @@ def _draw_series(cr, s: Series, px, pw, ty, banded: bool) -> None:
         for c in seg[1:]:
             cr.line_to(tx(c), ty(s.buckets[c][0]))
         cr.stroke()
+    cr.set_dash([])
 
 
 def _draw_legend(cr, series, x, y, x_min, x_max, line_h, fg) -> float:
     """Draw swatch + label per series from (x, y), wrapping to x_min on the
     next line when one does not fit. Returns the last baseline."""
     fs = cr.get_font_matrix().xx
-    box = fs * 0.8
+    box = fs * 1.8
     gap = fs * 0.4
     for s in series:
         w = box + gap + cr.text_extents(s.label).x_advance
         if x + w > x_max and x > x_min:
             x, y = x_min, y + line_h
-        cr.set_source_rgb(*hex_rgb(s.color))
-        cr.rectangle(x, y - box, box, box)
-        cr.fill()
+        draw_swatch(cr, x, y - fs * 0.35, box, s.color, s.dash)
         cr.set_source_rgba(*fg, 0.85)
         cr.move_to(x + box + gap, y)
         cr.show_text(s.label)
@@ -232,14 +269,14 @@ def _draw_hover(cr, series, unit, col, t0, t1, px, py, pw, ph, fg) -> None:
     cr.stroke()
 
     t = t0 + (col + 0.5) / n * (t1 - t0)
-    rows = [(None, time.strftime("%H:%M:%S", time.localtime(t)))]
+    rows: list = [(None, time.strftime("%H:%M:%S", time.localtime(t)))]
     for s in series:
         v = value_at(s.buckets, col)
         if v is not None:
-            rows.append((s.color, f"{s.label}: {fmt(v, unit, temp_decimals=1)}"))
+            rows.append((s, f"{s.label}: {fmt(v, unit, temp_decimals=1)}"))
     fs = cr.get_font_matrix().xx
     row_h = fs * 1.45
-    box = fs * 0.9
+    box = fs * 1.8
     w = max(cr.text_extents(r[1]).x_advance for r in rows) + box + 20
     h = row_h * len(rows) + fs * 0.7
     bx = x + 10 if x + 10 + w < px + pw else x - 10 - w
@@ -248,12 +285,10 @@ def _draw_hover(cr, series, unit, col, t0, t1, px, py, pw, ph, fg) -> None:
     cr.set_source_rgba(bg, bg, bg, 0.92)
     cr.rectangle(bx, by, w, h)
     cr.fill()
-    for i, (color, text) in enumerate(rows):
+    for i, (s, text) in enumerate(rows):
         yy = by + row_h * (i + 1)
-        if color:
-            cr.set_source_rgb(*hex_rgb(color))
-            cr.rectangle(bx + 8, yy - box * 0.85, box, box)
-            cr.fill()
+        if s:
+            draw_swatch(cr, bx + 8, yy - fs * 0.35, box, s.color, s.dash)
         cr.set_source_rgb(*fg)
-        cr.move_to(bx + (box + 14 if color else 8), yy)
+        cr.move_to(bx + (box + 14 if s else 8), yy)
         cr.show_text(text)

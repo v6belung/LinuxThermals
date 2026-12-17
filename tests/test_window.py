@@ -59,11 +59,14 @@ def test_checkbox_toggles_visibility_and_charts(win):
     assert set(win.app.cfg.visible) == {"cpu"}
 
 
-def test_colours_unique_within_a_chart(win):
+def test_styles_by_family_and_stable(win):
+    cpu_temp = win.styles["cpu"]
     win.app.set_visible("f4", True)
-    fans = [win.colors[k] for k in ("f1", "f4")]
-    assert len(set(fans)) == 2
-    assert row(win, "f4")[W.C_COLOR] == win.colors["f4"]
+    assert win.styles["cpu"] == cpu_temp                 # ticking a fan changes no other colour
+    assert win.styles["f1"][0] == cpu_temp[0]            # CPU_FAN1 belongs to the CPU
+    assert win.styles["f4"][0] != cpu_temp[0]            # SYS_FAN2 does not
+    assert row(win, "f4")[W.C_COLOR] == win.styles["f4"][0]
+    assert row(win, "hdd")[W.C_COLOR] == ""              # hidden: no swatch
 
 
 def test_sensor_set_change_rebuilds_and_keeps_collapsed(win):

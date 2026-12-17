@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, Optional
 import gi
 gi.require_version("Gtk", "3.0")
 from gi.repository import Gdk, Gtk, Pango  # noqa: E402
+import cairo  # noqa: E402
 
 from . import chart  # noqa: E402
 from .config import RANGES  # noqa: E402
@@ -27,6 +28,22 @@ DRAG_THRESHOLD_PX = 4    # a click on a chart is not a pan
 
 # Tree store columns. Category rows have an empty key and no checkbox.
 C_KEY, C_TOGGLE_VIS, C_VISIBLE, C_COLOR, C_LABEL, C_NOW, C_MIN, C_MAX, C_WEIGHT = range(9)
+
+
+class LineSwatch(Gtk.CellRenderer):
+    """Table legend: the series' line sample (colour + dash), as in the chart."""
+    WIDTH = 30
+
+    def __init__(self):
+        super().__init__()
+        self.style: Optional[tuple] = None      # (colour, dash), set per row
+        self.set_fixed_size(self.WIDTH, -1)
+
+    def do_render(self, cr: cairo.Context, _widget, _bg, area, _flags) -> None:
+        if self.style:
+            pad = 4
+            chart.draw_swatch(cr, area.x + pad, area.y + area.height / 2,
+                              area.width - 2 * pad, *self.style, width=3.0)
 
 
 class ChartArea(Gtk.DrawingArea):
@@ -90,6 +107,10 @@ class ChartArea(Gtk.DrawingArea):
             self._drag = None
         return False
 
+    def _style(self, key: str, buckets) -> tuple:
+        color, dash = self.win.styles.get(key, ("#888888", ()))
+        return color, buckets, dash
+
     def _on_draw(self, _w, cr) -> bool:
         app = self.win.app
         w, h = self.get_allocated_width(), self.get_allocated_height()
@@ -99,8 +120,7 @@ class ChartArea(Gtk.DrawingArea):
         t0, t1, ncols = tier.grid(range_s, self.win.view_end_or_now(),
                                   int(self._layout()[1]) // 2)
         cols = tier.columns(t0, t1, ncols)
-        series = [chart.Series(s.label, self.win.colors.get(s.key, "#888888"),
-                               tier.buckets(s.key, cols, ncols))
+        series = [chart.Series(s.label, *self._style(s.key, tier.buckets(s.key, cols, ncols)))
                   for s in app.visible_sensors(self.unit)]
         fg = self.get_style_context().get_color(Gtk.StateFlags.NORMAL)
         hover = self.win.hover_frac
@@ -145,7 +165,7 @@ class MainWindow(Gtk.Window):
         self.app = app
         self.hover_frac: Optional[float] = None
         self.view_end: Optional[float] = None    # None = live, else end of viewed window
-        self.colors: dict[str, str] = {}
+        self.styles: dict[str, tuple[str, tuple]] = {}    # key → (colour, dash)
         self._iters: dict[str, Gtk.TreeIter] = {}
         self._sensor_keys: tuple = ()
 
@@ -155,6 +175,7 @@ class MainWindow(Gtk.Window):
         self.connect("delete-event", self._on_delete)
         self._focus_out_at = 0.0
         self.connect("focus-out-event", self._on_focus_out)
+        self.connect("style-updated", self._on_style_updated)
 
         header = Gtk.HeaderBar(title="LinuxThermals", show_close_button=True)
         self.set_titlebar(header)
@@ -237,7 +258,7 @@ class MainWindow(Gtk.Window):
         self.view.append_column(
             Gtk.TreeViewColumn("", toggle, active=C_VISIBLE, visible=C_TOGGLE_VIS))
 
-        swatch = Gtk.CellRendererText(text="   ")
+        swatch = LineSwatch()
         col = Gtk.TreeViewColumn("", swatch)
         col.set_cell_data_func(swatch, self._swatch_data)
         self.view.append_column(col)
@@ -253,10 +274,7 @@ class MainWindow(Gtk.Window):
             self.view.append_column(Gtk.TreeViewColumn(title, r, text=idx))
 
     def _swatch_data(self, _col, cell, model, it, _data) -> None:
-        color = model[it][C_COLOR]
-        cell.set_property("background-set", bool(color))
-        if color:
-            cell.set_property("background", color)
+        cell.style = self.styles.get(model[it][C_KEY]) if model[it][C_COLOR] else None
 
     def rebuild(self) -> None:
         """Repopulate the table (sensor set or visibility changed)."""
@@ -274,7 +292,7 @@ class MainWindow(Gtk.Window):
                                               "", "", "", Pango.Weight.BOLD])
             for s in sens:
                 self._iters[s.key] = self.store.append(parent, [
-                    s.key, True, app.is_visible(s), self.colors.get(s.key), s.label,
+                    s.key, True, app.is_visible(s), self.styles.get(s.key, ("",))[0], s.label,
                     "", "", "", Pango.Weight.NORMAL])
             if first or UNIT_TITLES[unit] in expanded:
                 self.view.expand_row(self.store.get_path(parent), False)
@@ -285,11 +303,21 @@ class MainWindow(Gtk.Window):
             self.infobar.show_all()
         self.refresh()
 
+    def _dark_theme(self) -> bool:
+        fg = self.get_style_context().get_color(Gtk.StateFlags.NORMAL)
+        return fg.red + fg.green + fg.blue > 1.5         # light text = dark theme
+
     def _recolor(self) -> None:
-        self.colors = {}
-        for unit in UNIT_ORDER:             # unique colours within each chart
-            for i, s in enumerate(self.app.visible_sensors(unit)):
-                self.colors[s.key] = chart.PALETTE[i % len(chart.PALETTE)]
+        """Colour by component family, line style by rank within the family
+        in each chart (see chart.styles)."""
+        dark = self._dark_theme()
+        self.styles = {}
+        for unit in UNIT_ORDER:
+            self.styles.update(chart.styles(self.app.visible_sensors(unit), dark))
+
+    def _on_style_updated(self, _w) -> None:
+        if self._sensor_keys:                            # theme switched at runtime
+            self.rebuild()
 
     def refresh(self) -> None:
         """New sample: update numbers and redraw charts."""

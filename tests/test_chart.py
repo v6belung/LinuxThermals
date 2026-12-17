@@ -1,7 +1,7 @@
 import pytest
 
 from linuxthermals import chart
-from linuxthermals.sensors import FAN, PCT, TEMP, UTIL
+from linuxthermals.sensors import FAN, PCT, TEMP, UTIL, Sensor
 
 cairo = pytest.importorskip("cairo")
 
@@ -37,8 +37,9 @@ def test_draw_smoke(banded):
     surf = cairo.ImageSurface(cairo.FORMAT_ARGB32, 600, 200)
     cr = cairo.Context(surf)
     buckets = [None if i % 7 == 3 else (40 + i % 5, 39 + i % 5, 41 + i % 5) for i in range(100)]
-    series = [chart.Series("CPU", chart.PALETTE[0], buckets),
-              chart.Series("GPU", chart.PALETTE[1], [None] * 100)]
+    series = [chart.Series("CPU", "#E69F00", buckets),
+              chart.Series("CPU 2", "#E69F00", buckets, chart.DASHES[1]),
+              chart.Series("GPU", "#56B4E9", [None] * 100)]
     for hover in (None, 0, 50, 99, 150):
         chart.draw(cr, 600, 200, title="Temperatures", unit=TEMP, series=series,
                    t0=0.0, t1=900.0, fg=(1, 1, 1), banded=banded, hover_col=hover)
@@ -78,3 +79,32 @@ def test_temperature_and_load_axes_are_fixed_0_100():
             assert chart.y_range([s], UTIL, banded) == (0.0, 100.0, 20.0)
             assert chart.y_range([s], PCT, banded) == (0.0, 100.0, 20.0)
     assert chart.y_range([], TEMP, False) is None
+
+
+def _s(key, chip, label, unit=TEMP):
+    return Sensor(key, chip, label, unit, lambda: None)
+
+
+def test_styles_colour_by_family_dash_by_rank():
+    cpu, gpu = chart.FAMILY_COLORS["cpu"][1], chart.FAMILY_COLORS["gpu"][1]
+    fans = [_s("g1", "nvidia", "GPU fan 1", FAN), _s("g2", "nvidia", "GPU fan 2", FAN),
+            _s("c", "nct6687", "CPU_FAN1", FAN), _s("p", "nct6687", "PUMP_FAN1", FAN),
+            _s("s", "nct6687", "SYS_FAN1", FAN)]
+    st = chart.styles(fans, dark=True)
+    assert st["g1"] == (gpu, chart.DASHES[0]) and st["g2"] == (gpu, chart.DASHES[1])
+    assert st["c"] == (cpu, chart.DASHES[0]) and st["p"] == (cpu, chart.DASHES[1])
+    assert st["s"] == (chart.FAMILY_COLORS["other"][1], chart.DASHES[0])
+    # the same component keeps its colour in another chart
+    temps = chart.styles([_s("t", "nvme", "NVMe"), _s("gt", "nvidia", "GPU"),
+                          _s("ct", "k10temp", "CPU Tctl")], dark=True)
+    assert temps["gt"][0] == gpu and temps["ct"][0] == cpu
+    assert chart.styles(fans, dark=False)["g1"][0] == chart.FAMILY_COLORS["gpu"][0]
+
+
+def test_dashed_series_draw_and_reset():
+    surf = cairo.ImageSurface(cairo.FORMAT_ARGB32, 300, 150)
+    cr = cairo.Context(surf)
+    s = chart.Series("x", "#A64DEB", [(50.0, 49.0, 51.0)] * 40, chart.DASHES[3])
+    chart.draw(cr, 300, 150, title="T", unit=TEMP, series=[s], t0=0, t1=100,
+               fg=(0, 0, 0), banded=True, hover_col=10)
+    assert cr.get_dash_count() == 0                # no dash leaks into later drawing
