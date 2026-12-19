@@ -120,7 +120,8 @@ class ChartArea(Gtk.DrawingArea):
         t0, t1, ncols = tier.grid(range_s, self.win.view_end_or_now(),
                                   int(self._layout()[1]) // 2)
         cols = tier.columns(t0, t1, ncols)
-        series = [chart.Series(s.label, *self._style(s.key, tier.buckets(s.key, cols, ncols)))
+        series = [chart.Series(s.label, *self._style(s.key, tier.buckets(s.key, cols, ncols)),
+                               now=app.history.latest.get(s.key))
                   for s in app.visible_sensors(self.unit)]
         fg = self.get_style_context().get_color(Gtk.StateFlags.NORMAL)
         hover = self.win.hover_frac

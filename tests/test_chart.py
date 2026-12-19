@@ -47,6 +47,23 @@ def test_draw_smoke(banded):
     chart.draw(cr, 30, 20, title="tiny", unit=FAN, series=series, t0=0, t1=1, fg=(0, 0, 0))
 
 
+def test_legend_shows_current_value():
+    """The legend text after each swatch is "label (value unit)"."""
+    shown = []
+
+    class Spy(cairo.Context):
+        def show_text(self, text):
+            shown.append(text)
+            super().show_text(text)
+
+    surf = cairo.ImageSurface(cairo.FORMAT_ARGB32, 600, 200)
+    series = [chart.Series("CPU", "#E69F00", [(40.0, 39.0, 41.0)] * 10, now=41.6),
+              chart.Series("GPU", "#56B4E9", [None] * 10)]
+    chart.draw(Spy(surf), 600, 200, title="Temperatures", unit=TEMP, series=series,
+               t0=0.0, t1=900.0, fg=(1, 1, 1))
+    assert "CPU (42 °C)" in shown and "GPU" in shown
+
+
 def test_layout_and_format():
     px, pw = chart.h_layout(600, 16)
     assert px > 0 and px + pw == 600 - chart.MARGIN_R

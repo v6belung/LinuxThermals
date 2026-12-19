@@ -54,6 +54,7 @@ class Series:
     color: str
     buckets: Sequence[Optional[tuple]]     # per column: (mean, lo, hi) or None
     dash: Sequence[float] = ()             # cairo dash pattern; () = solid
+    now: Optional[float] = None            # current reading, shown after the label
 
 
 def styles(visible: Sequence[Sensor], dark: bool) -> dict[str, tuple[str, tuple[float, ...]]]:
@@ -138,7 +139,7 @@ def draw(cr, width: int, height: int, *, title: str, unit: str,
     base = round(fs * 1.3)
     cr.move_to(px, base)
     cr.show_text(f"{title} ({UNIT_SYMBOL[unit]})")
-    bottom = _draw_legend(cr, series, cr.get_current_point()[0] + fs * 1.5,
+    bottom = _draw_legend(cr, series, unit, cr.get_current_point()[0] + fs * 1.5,
                           base, px, px + pw, fs * 1.4, fg)
     py = bottom + fs * 1.8      # clear of the top y label
     ph = height - py - round(fs * 2)
@@ -239,20 +240,21 @@ def _draw_series(cr, s: Series, px, pw, ty, banded: bool) -> None:
     cr.set_dash([])
 
 
-def _draw_legend(cr, series, x, y, x_min, x_max, line_h, fg) -> float:
+def _draw_legend(cr, series, unit, x, y, x_min, x_max, line_h, fg) -> float:
     """Draw swatch + label per series from (x, y), wrapping to x_min on the
     next line when one does not fit. Returns the last baseline."""
     fs = cr.get_font_matrix().xx
     box = fs * 1.8
     gap = fs * 0.4
     for s in series:
-        w = box + gap + cr.text_extents(s.label).x_advance
+        text = s.label if s.now is None else f"{s.label} ({fmt(s.now, unit)})"
+        w = box + gap + cr.text_extents(text).x_advance
         if x + w > x_max and x > x_min:
             x, y = x_min, y + line_h
         draw_swatch(cr, x, y - fs * 0.35, box, s.color, s.dash)
         cr.set_source_rgba(*fg, 0.85)
         cr.move_to(x + box + gap, y)
-        cr.show_text(s.label)
+        cr.show_text(text)
         x += w + fs
     return y
 
